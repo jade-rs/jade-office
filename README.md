@@ -6,6 +6,8 @@ The window follows jade-ide (the browser IDE in jlsi/jade): a title bar, an acti
 
 The engine (readers, writers, layout, painting, native renderers) is [jade-rs/jade-core](https://github.com/jade-rs/jade-core), pulled in as the `jade-core` submodule.
 
+The [Word compatibility dashboard](https://jade-rs.github.io/jade-office/dashboard/) shows the DOCX layout evidence by Word for Mac and Windows version and document compatibility mode. GitHub Pages regenerates the data from the pinned `jade-core` revision. To preview it locally, run `python3 scripts/build-word-compat-dashboard.py`, then `python3 -m http.server 8765 --directory crates/jade-web/www` and open `/dashboard/`.
+
 ## Build
 
 ```sh

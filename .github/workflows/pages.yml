@@ -2,7 +2,7 @@ name: Pages
 
 # Builds the browser prototype (scripts/build-web.sh) and publishes
 # crates/jade-web/www to GitHub Pages: the canvas page at / and the gpui
-# shell at /gpui.html. Pull requests that touch the web build only build it.
+# shell at /gpui.html, plus the Word evidence dashboard at /dashboard/.
 
 on:
   push:
@@ -11,6 +11,7 @@ on:
     paths:
       - .github/workflows/pages.yml
       - scripts/build-web.sh
+      - scripts/build-word-compat-dashboard.py
       - crates/jade-web/**
       - crates/jade-gpui-web/**
       - vendor/gpui-pre-web/**
@@ -31,6 +32,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
+
+      - name: Generate Word compatibility data
+        run: python3 scripts/build-word-compat-dashboard.py
 
       # The repository's toolchain for jade-web, and the newer one
       # crates/jade-gpui-web pins for gpui-pre.

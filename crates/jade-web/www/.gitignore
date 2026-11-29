@@ -2,3 +2,4 @@ pkg/
 fonts/
 samples/
 gpui-pkg/
+/dashboard/data.json
