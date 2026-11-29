@@ -1,8 +1,8 @@
 const coreRepo = 'https://github.com/jade-rs/jade-core';
 const platforms = { mac: 'Mac', windows: 'Windows' };
-const kinds = { shared: '両 OS の基準', baseline: 'プラットフォーム別基準', archive: '観測アーカイブ' };
+const kinds = { shared: 'Cross-platform baseline', baseline: 'Platform baseline', archive: 'Archived observation' };
 const pageSize = 20;
-const number = new Intl.NumberFormat('ja-JP');
+const number = new Intl.NumberFormat('en-US');
 const versionOrder = new Intl.Collator('en', { numeric: true });
 const get = id => document.getElementById(id);
 
@@ -18,17 +18,17 @@ function option(select, value, label) {
 }
 
 function modeLabel(mode) {
-  if (mode === 'unset') return '指定なし';
-  if (mode === 'unknown') return '不明';
+  if (mode === 'unset') return 'Unset';
+  if (mode === 'unknown') return 'Unknown';
   return mode;
 }
 
 function versionLabel(row) {
-  return row.version || 'バージョン未記録';
+  return row.version || 'Version unrecorded';
 }
 
 function versionDescription(row) {
-  const build = row.build ? `（${row.build}）` : '';
+  const build = row.build ? ` (${row.build})` : '';
   return `${platforms[row.platform]} ${versionLabel(row)}${build}`;
 }
 
@@ -71,7 +71,7 @@ function matrixCell(bucket, matches, mode, drillDown) {
   }
   const button = element('button', number.format(matches.length), 'count');
   button.type = 'button';
-  const label = `${versionDescription(bucket.sample)}、${mode ? `モード ${modeLabel(mode)}` : '全モード'}、${number.format(matches.length)} 件`;
+  const label = `${versionDescription(bucket.sample)}, ${mode ? `mode ${modeLabel(mode)}` : 'all modes'}, ${number.format(matches.length)} references`;
   button.setAttribute('aria-label', label);
   button.addEventListener('click', () => drillDown(bucket, mode));
 
@@ -83,9 +83,9 @@ function matrixCell(bucket, matches, mode, drillDown) {
   const body = element('div', undefined, 'matrix-total');
   const stack = element('span', undefined, 'stacked');
   const segments = Object.keys(kinds).map(kind => ({ kind, count: matches.filter(row => row.kind === kind).length }));
-  const breakdown = segments.map(({ kind, count }) => `${kinds[kind]} ${number.format(count)} 件`).join('、');
+  const breakdown = segments.map(({ kind, count }) => `${kinds[kind]} ${number.format(count)}`).join(', ');
   stack.setAttribute('aria-hidden', 'true');
-  button.setAttribute('aria-label', `${label}。${breakdown}`);
+  button.setAttribute('aria-label', `${label}. ${breakdown}`);
   body.title = breakdown;
   for (const { kind, count } of segments) {
     if (!count) continue;
@@ -100,7 +100,7 @@ function matrixCell(bucket, matches, mode, drillDown) {
 
 function renderMatrix(versions, modes, drillDown) {
   const head = element('tr');
-  for (const label of ['Word バージョン', ...modes.map(modeLabel), '内訳 / 計']) {
+  for (const label of ['Word version', ...modes.map(modeLabel), 'Breakdown / total']) {
     const header = element('th', label);
     header.scope = 'col';
     head.append(header);
@@ -153,7 +153,7 @@ function evidenceRow(row, core) {
   const source = element('td');
   const link = element('a', 'GitHub ↗');
   link.href = evidenceUrl(core, row.evidence);
-  link.setAttribute('aria-label', `${row.name} の根拠を GitHub で開く`);
+  link.setAttribute('aria-label', `View the source for ${row.name} on GitHub`);
   source.append(link);
   item.append(name, version, element('td', modeLabel(row.mode)), kind, source);
   return item;
@@ -191,8 +191,9 @@ function initialize({ core, rows, sharedSources }) {
     const known = new Set(platformRows.map(row => row.version).filter(Boolean));
     const unknown = platformRows.filter(row => !row.version).length;
     get(`${prefix}-total`).textContent = number.format(platformRows.length);
-    const missing = unknown ? ` / バージョン未記録 ${number.format(unknown)} 件` : '';
-    get(`${prefix}-versions`).textContent = `${number.format(known.size)} バージョン${missing}`;
+    const missing = unknown ? ` · ${number.format(unknown)} unrecorded` : '';
+    const label = known.size === 1 ? 'version' : 'versions';
+    get(`${prefix}-versions`).textContent = `${number.format(known.size)} ${label}${missing}`;
   }
 
   const query = get('query');
@@ -213,7 +214,7 @@ function initialize({ core, rows, sharedSources }) {
     const start = (page - 1) * pageSize;
     const last = Math.min(start + pageSize, results.length);
     const totalPages = Math.max(1, Math.ceil(results.length / pageSize));
-    const count = results.length ? `${number.format(start + 1)}–${number.format(last)} / ${number.format(results.length)} 件` : '0 件';
+    const count = results.length ? `${number.format(start + 1)}–${number.format(last)} of ${number.format(results.length)}` : '0 references';
     get('result-count').textContent = count;
     get('result-body').replaceChildren(...results.slice(start, last).map(row => evidenceRow(row, core)));
     get('empty').hidden = results.length > 0;
@@ -265,6 +266,6 @@ try {
   status.hidden = true;
 } catch (error) {
   console.error(error);
-  status.textContent = '検証データを読み込めませんでした。ページを再読み込みしてください。';
+  status.textContent = 'Word evidence could not be loaded. Reload the page to try again.';
   get('revision').textContent = 'GitHub';
 }

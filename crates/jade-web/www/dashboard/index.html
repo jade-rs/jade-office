@@ -1,54 +1,59 @@
 <!doctype html>
-<html lang="ja">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="jade の DOCX レイアウトを、Mac・Windows の Word 実機記録と文書の互換モード別に比較します。">
-  <meta name="theme-color" content="#0d302a">
-  <title>Word 互換性ダッシュボード | jade office</title>
+  <meta name="description" content="Browse jade’s DOCX layout evidence by Word version, operating system, and document compatibility mode.">
+  <meta name="theme-color" content="#0b1016">
+  <title>Word compatibility dashboard | jade office</title>
   <link rel="stylesheet" href="dashboard.css">
   <script type="module" src="dashboard.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">本文へ</a>
+  <a class="skip" href="#main">Skip to content</a>
   <div class="shell">
     <aside class="rail">
       <a class="brand" href="../"><span class="brand-mark" aria-hidden="true">j</span> jade office</a>
-      <nav aria-label="ページ内ナビゲーション">
-        <a href="#overview">概要</a>
-        <a href="#matrix">バージョン別</a>
-        <a href="#evidence">検証データ</a>
-        <a href="#method">集計方法</a>
+      <nav aria-label="On this page">
+        <a href="#overview">Overview</a>
+        <a href="#matrix">Version matrix</a>
+        <a href="#evidence">Evidence</a>
+        <a href="#method">Methodology</a>
       </nav>
       <a class="repo" href="https://github.com/jade-rs/jade-office">GitHub <span aria-hidden="true">↗</span></a>
     </aside>
 
     <main id="main">
       <section class="hero" id="overview" aria-labelledby="title">
-        <p class="kicker">DOCX / LAYOUT COMPATIBILITY</p>
-        <h1 id="title">Word 互換性<br class="mobile-break">ダッシュボード</h1>
-        <p class="lead">Mac と Windows の Word が出力した DOCX レイアウトの参照データを、アプリのバージョンと文書の互換モードで比較できます。</p>
-        <p class="revision">対象の jade-core <a id="revision" href="https://github.com/jade-rs/jade-core">読み込み中…</a></p>
+        <p class="kicker">DOCX layout</p>
+        <h1 id="title">Word<br><span>compatibility</span></h1>
+        <p class="lead">Explore how jade checks DOCX layout against Word for Mac and Windows, by recorded app build and document compatibility mode.</p>
+        <p class="revision">jade-core revision <a id="revision" href="https://github.com/jade-rs/jade-core">Loading…</a></p>
+        <div class="layout-graphic" aria-hidden="true">
+          <div class="layout-sheet"></div>
+          <div class="layout-sheet"></div>
+          <div class="layout-axis"></div>
+        </div>
       </section>
 
-      <div class="stats" aria-label="検証データの概要">
-        <article class="stat"><p>Mac の参照</p><strong id="mac-total">—</strong><small id="mac-versions">バージョンを集計中</small></article>
-        <article class="stat"><p>Windows の参照</p><strong id="win-total">—</strong><small id="win-versions">バージョンを集計中</small></article>
-        <article class="stat"><p>両 OS の比較基準</p><strong id="shared-total">—</strong><small>同一バイト列の DOCX</small></article>
+      <div class="stats" aria-label="Evidence overview">
+        <article class="stat"><p>Mac references</p><strong id="mac-total">—</strong><small id="mac-versions">Loading versions…</small></article>
+        <article class="stat"><p>Windows references</p><strong id="win-total">—</strong><small id="win-versions">Loading versions…</small></article>
+        <article class="stat"><p>Shared DOCX inputs</p><strong id="shared-total">—</strong><small>Byte-identical across both OSes</small></article>
       </div>
 
-      <p id="load-status" class="notice" role="status">検証データを読み込み中…</p>
-      <noscript><p class="notice">集計と検索の表示には JavaScript が必要です。</p></noscript>
+      <p id="load-status" class="notice" role="status">Loading Word evidence…</p>
+      <noscript><p class="notice">Enable JavaScript to view and search the evidence.</p></noscript>
 
       <section class="section" id="matrix" aria-labelledby="matrix-title">
-        <h2 id="matrix-title">バージョン別の検証範囲</h2>
-        <p class="description" id="matrix-caption">各セルは、その Word バージョンと互換モードに該当する DOCX の件数です。件数を選ぶと、該当する根拠を表示します。</p>
-        <ul class="legend" aria-label="比較基準の種類">
-          <li><span class="swatch shared"></span>両 OS の基準</li>
-          <li><span class="swatch baseline"></span>プラットフォーム別基準</li>
-          <li><span class="swatch archive"></span>観測アーカイブ</li>
+        <h2 id="matrix-title">Version matrix</h2>
+        <p class="description" id="matrix-caption">Counts show DOCX references for each Word version and document mode. Select a count to inspect its evidence.</p>
+        <ul class="legend" aria-label="Reference types">
+          <li><span class="swatch shared"></span>Cross-platform baseline</li>
+          <li><span class="swatch baseline"></span>Platform baseline</li>
+          <li><span class="swatch archive"></span>Archived observation</li>
         </ul>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Word バージョンと互換モードの集計表">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Word versions by DOCX compatibility mode">
           <table class="matrix" aria-describedby="matrix-caption">
             <thead id="matrix-head"></thead>
             <tbody id="matrix-body"></tbody>
@@ -57,61 +62,61 @@
       </section>
 
       <section class="section" id="evidence" aria-labelledby="evidence-title">
-        <h2 tabindex="-1" id="evidence-title">検証データ</h2>
-        <p class="description">文書名や SHA-256 で検索し、Word が出力した参照の登録先を確認できます。</p>
-        <form id="filters" class="filters" role="search" aria-label="検証データを絞り込む">
-          <label class="search">文書名・SHA-256 <input id="query" type="search" placeholder="例：footnote、table、page-break"></label>
-          <label>Word バージョン <select id="version"><option value="">すべて</option></select></label>
-          <label>互換モード <select id="mode"><option value="">すべて</option></select></label>
-          <label>登録区分 <select id="kind"><option value="">すべて</option></select></label>
-          <button type="reset" class="reset">クリア</button>
+        <h2 tabindex="-1" id="evidence-title">Evidence explorer</h2>
+        <p class="description">Find documents by name or SHA-256 and open the corresponding reference on GitHub.</p>
+        <form id="filters" class="filters" role="search" aria-label="Filter evidence">
+          <label class="search">Document or SHA-256 <input id="query" type="search" placeholder="e.g. footnote or page-break"></label>
+          <label>Word version <select id="version"><option value="">All versions</option></select></label>
+          <label>Document mode <select id="mode"><option value="">All modes</option></select></label>
+          <label>Reference type <select id="kind"><option value="">All types</option></select></label>
+          <button type="reset" class="reset">Clear</button>
         </form>
         <div class="result-toolbar">
           <p id="result-count" aria-live="polite"></p>
-          <button id="download" class="text-button" type="button" disabled>CSV をダウンロード</button>
+          <button id="download" class="text-button" type="button" disabled>Download CSV <span aria-hidden="true">↓</span></button>
         </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="検証データ一覧">
+        <div class="table-wrap" tabindex="0" role="region" aria-label="Evidence records">
           <table class="evidence">
-            <thead><tr><th scope="col">文書</th><th scope="col">OS / Word</th><th scope="col">互換モード</th><th scope="col">登録区分</th><th scope="col">根拠</th></tr></thead>
+            <thead><tr><th scope="col">Document</th><th scope="col">OS / Word</th><th scope="col">Mode</th><th scope="col">Reference type</th><th scope="col">Source</th></tr></thead>
             <tbody id="result-body"></tbody>
           </table>
         </div>
-        <p id="empty" class="notice" hidden>条件に一致する検証データがありません。</p>
-        <div class="pagination" aria-label="検証データのページ切り替え">
-          <button id="previous" type="button" disabled>前へ</button>
+        <p id="empty" class="notice" hidden>No evidence matches these filters.</p>
+        <div class="pagination" aria-label="Evidence pagination">
+          <button id="previous" type="button" disabled>Previous</button>
           <span id="page-indicator"></span>
-          <button id="next" type="button" disabled>次へ</button>
+          <button id="next" type="button" disabled>Next</button>
         </div>
       </section>
 
       <section class="section method" id="method" aria-labelledby="method-title">
-        <h2 id="method-title">集計方法</h2>
+        <h2 id="method-title">Methodology</h2>
         <div class="method-grid">
           <div>
-            <h3>何を数えているか</h3>
-            <p>参照件数は、OS・記録された Word バージョンとビルド・入力 DOCX の SHA-256 の組み合わせごとに 1 件です。両 OS の比較基準は同一 DOCX を 1 件として数えます。</p>
-            <p>件数は参照データの範囲を示します。互換性の合格率は、対象コミットの CI と各比較結果から確認してください。</p>
+            <h3>How references are counted</h3>
+            <p>Each row represents one OS, recorded Word version and build, and input DOCX SHA-256. The shared-input total counts each unique DOCX once across both platforms.</p>
+            <p>These counts describe evidence coverage. The pinned revision’s CI and individual comparison reports show test outcomes.</p>
           </div>
           <div>
-            <h3>比較基準と観測アーカイブ</h3>
-            <p>両 OS の基準は、同じ DOCX について Mac と Windows それぞれの Word 出力を比較に使います。プラットフォーム別基準は、Mac の座標マニフェストと Windows のバージョン別基準索引から集計します。観測アーカイブには差分が残るケースも含まれます。</p>
-            <p><a id="registry-link" href="https://github.com/jade-rs/jade-core">比較基準の登録簿 ↗</a> <a id="ci-link" href="https://github.com/jade-rs/jade-core/actions">検証 CI ↗</a></p>
+            <h3>Baselines and archived observations</h3>
+            <p>Cross-platform baselines compare the same input against independent Mac and Windows outputs. Platform baselines come from the Mac coordinate manifests and Windows version index. The archive also includes cases with outstanding differences.</p>
+            <p><a id="registry-link" href="https://github.com/jade-rs/jade-core">Baseline registry ↗</a> <a id="ci-link" href="https://github.com/jade-rs/jade-core/actions">CI checks ↗</a></p>
           </div>
         </div>
-        <h3>DOCX の互換モードと Word の世代</h3>
-        <p>互換モードは入力 DOCX の <code>w:compatSetting</code> から読み取ります。新しい Word でも、以前のモードで保存された文書を開けます。設定がない場合は「指定なし」、入力から読み取れなければ「不明」と表示します。</p>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="DOCX 互換モードと Word の世代の対応表">
+        <h3>Document modes across Word releases</h3>
+        <p>The mode comes from <code>w:compatSetting</code> in the input DOCX. Newer Word versions can open documents saved in older modes. “Unset” means the setting is absent. “Unknown” means it could not be read from the input.</p>
+        <div class="table-wrap" tabindex="0" role="region" aria-label="DOCX compatibility modes and their Word release families">
           <table class="release">
-            <thead><tr><th scope="col">モード</th><th scope="col">Mac</th><th scope="col">Windows</th></tr></thead>
+            <thead><tr><th scope="col">Mode</th><th scope="col">Mac</th><th scope="col">Windows</th></tr></thead>
             <tbody>
-              <tr><th scope="row">11</th><td>従来の Word 形式</td><td>Word 2003 以前に相当</td></tr>
+              <tr><th scope="row">11</th><td>Legacy Word format</td><td>Word 2003 and earlier</td></tr>
               <tr><th scope="row">12</th><td>Word 2008</td><td>Word 2007</td></tr>
               <tr><th scope="row">14</th><td>Word 2011</td><td>Word 2010</td></tr>
-              <tr><th scope="row">15</th><td>Word 2016 / 2019 / 2021 / 2024、Microsoft 365</td><td>Word 2013 / 2016 / 2019 / 2021 / 2024、Microsoft 365</td></tr>
+              <tr><th scope="row">15</th><td>Word 2016 / 2019 / 2021 / 2024 and Microsoft 365</td><td>Word 2013 / 2016 / 2019 / 2021 / 2024 and Microsoft 365</td></tr>
             </tbody>
           </table>
         </div>
-        <p><a href="https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/90138c4d-eb18-4edc-aa6c-dfb799cb1d0d">Microsoft の DOCX 仕様 ↗</a> <a href="https://github.com/jade-rs/jade-office/blob/main/docs/word/compatibility-modes.md">jade の互換モード解説 ↗</a></p>
+        <p><a href="https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/90138c4d-eb18-4edc-aa6c-dfb799cb1d0d">Microsoft DOCX specification ↗</a> <a href="https://github.com/jade-rs/jade-office/blob/main/docs/word/compatibility-modes.md">jade’s compatibility notes ↗</a></p>
       </section>
     </main>
   </div>
