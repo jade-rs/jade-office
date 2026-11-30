@@ -347,18 +347,13 @@ mod tests {
             .write_to(&mut png, ImageFormat::Png)
             .unwrap();
         let emu = (inches * 914_400.0) as u64;
+        let mut inline_image = jade_docx_convert::flow::Image::new(png.into_inner(), None).unwrap();
+        inline_image.width = emu;
+        inline_image.height = emu;
         let mut paragraph = jade_docx_convert::flow::Paragraph::default();
         paragraph
             .inlines
-            .push(jade_docx_convert::flow::Inline::Image(
-                jade_docx_convert::flow::Image {
-                    data: png.into_inner(),
-                    format: jade_docx_convert::flow::ImageFormat::Png,
-                    width: emu,
-                    height: emu,
-                    description: None,
-                },
-            ));
+            .push(jade_docx_convert::flow::Inline::Image(inline_image));
         let docx = jade_docx_convert::write_docx(&jade_docx_convert::FlowDocument::single(vec![
             jade_docx_convert::flow::Block::Paragraph(paragraph),
         ]))
