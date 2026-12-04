@@ -3846,11 +3846,15 @@ impl DocumentView {
         if word_views::select::copy(self, cx) {
             return false;
         }
-        let Some(text) = self.document.selected_text() else {
-            return false;
-        };
         let clip = WordClipboard::copy_rich(&self.document);
         let copied_grid = clip.as_ref().is_some_and(|clip| !clip.tables.is_empty());
+        let Some(text) = self.document.selected_text().or_else(|| {
+            clip.as_ref()
+                .filter(|clip| !clip.tables.is_empty())
+                .map(|clip| clip.plain_text())
+        }) else {
+            return false;
+        };
         RICH_CLIP.with(|kept| *kept.borrow_mut() = clip);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         copied_grid

@@ -773,6 +773,7 @@ impl EditableDocument {
     /// draws [`Self::selection_rects`] over the pages.
     pub fn select(&mut self, anchor: (usize, usize), focus: (usize, usize)) -> Result<(), String> {
         self.typing_run = None;
+        self.renderer.clear_cell_selection();
         if anchor == focus {
             self.place_caret(focus.0, focus.1);
             return Ok(());
@@ -992,10 +993,13 @@ impl EditableDocument {
     /// The selected text for the clipboard, paragraphs joined by newlines —
     /// which a paste turns back into paragraph breaks.
     pub fn selected_text(&self) -> Option<String> {
-        let range = self.selection.filter(|range| !range.is_collapsed())?;
+        let range = self.selection?;
+        let rectangle = WordSession::selected_body_cells(self);
+        if range.is_collapsed() && rectangle.is_none() {
+            return None;
+        }
         let (start, end) = range.normalized();
         let document = self.word_document();
-        let rectangle = document.table_cell_rectangle(range);
         let selected = match &rectangle {
             Some(rectangle) => rectangle.paragraphs(document).collect(),
             None => jade_office_model::word::clipboard::clipboard_paragraphs(
@@ -1379,6 +1383,7 @@ impl EditableDocument {
     }
 
     fn set_caret(&mut self, paragraph: usize, offset: usize) {
+        self.renderer.clear_cell_selection();
         let range = SelectionRange::collapsed(TextPosition::new(paragraph, offset));
         self.selection = Some(range);
         self.renderer.set_selection_range(Some(range));

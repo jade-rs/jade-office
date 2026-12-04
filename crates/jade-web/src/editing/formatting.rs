@@ -146,6 +146,11 @@ impl WordSession for EditableDocument {
         )
     }
 
+    fn explicitly_selected_cell(&self) -> Option<usize> {
+        let (anchor, focus) = self.renderer.selection_manager().cell_selection_span()?;
+        (anchor == focus).then_some(anchor)
+    }
+
     fn select_cells(&mut self, anchor_cell: usize, focus_cell: usize) -> Result<(), String> {
         let range = self
             .renderer

@@ -21,7 +21,7 @@ use jade_docx_editor::commands::delete_table::DeleteTableCommand;
 use jade_docx_editor::commands::snapshot_edit::PackageSnapshotCommand;
 use jade_docx_editor::commands::{Command, CommandContext, CommandResult};
 use jade_docx_editor::headless_api::execute_headless_queries_on_document;
-use jade_docx_editor::word_document::WordDocument;
+use jade_docx_editor::word_document::{TableCellRectangle, WordDocument};
 use jade_docx_headless_api::{
     HeadlessBorderEdge, HeadlessCommand, HeadlessFontSizeDirection, HeadlessFontSizeStep,
     HeadlessIndentDirection, HeadlessIndentTarget, HeadlessMultilevelListPreset, HeadlessQuery,
@@ -192,6 +192,23 @@ pub trait WordSession {
     /// their ids in the last paint's cell registry — and repaints so the
     /// cells show selected, as Word's row, column and table selections do.
     fn select_cells(&mut self, anchor_cell: usize, focus_cell: usize) -> Result<(), String>;
+
+    /// A whole cell selected through the table tools or the cell gutter.
+    fn explicitly_selected_cell(&self) -> Option<usize> {
+        None
+    }
+
+    /// Cells selected in a body table. Text inside a single cell is a text
+    /// range unless the layout records an explicit cell selection.
+    fn selected_body_cells(&self) -> Option<TableCellRectangle> {
+        let document = self.word_document();
+        let range = self.selection_range()?;
+        document.table_cell_rectangle(range).or_else(|| {
+            let cell = self.cell_layout(self.explicitly_selected_cell()?)?;
+            let order = self.table_order_for(cell.table_id)?;
+            document.explicit_body_cell_rectangle(order, *cell.paragraphs.first()?)
+        })
+    }
 
     /// Pages in the laid-out document, when the session lays out pages
     /// (NUMPAGES, SECTIONPAGES).
@@ -1437,7 +1454,7 @@ pub trait WordFormatting: WordSession {
         if !copied_grid || document.revision_session().is_some() {
             return None;
         }
-        let rectangle = document.table_cell_rectangle(self.selection_range()?)?;
+        let rectangle = self.selected_body_cells()?;
         let table = rectangle.table(document)?;
         if rectangle.cells().len() != table.rows.iter().map(|row| row.cells.len()).sum::<usize>() {
             return None;

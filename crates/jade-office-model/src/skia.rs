@@ -199,6 +199,11 @@ impl crate::word::WordSession for jade_docx_native_render::document::NativeDocum
             .derive_hyperlink_regions_from_document(NativeDocument::word_document(self))
     }
 
+    fn explicitly_selected_cell(&self) -> Option<usize> {
+        let (anchor, focus) = self.renderer().selection_manager().cell_selection_span()?;
+        (anchor == focus).then_some(anchor)
+    }
+
     fn select_cells(&mut self, anchor_cell: usize, focus_cell: usize) -> Result<(), String> {
         NativeDocument::select_cells(self, anchor_cell, focus_cell)
     }

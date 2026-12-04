@@ -173,6 +173,10 @@ impl WordSession for WordDoc {
         WordSession::text_regions(&**self, start, end)
     }
 
+    fn explicitly_selected_cell(&self) -> Option<usize> {
+        WordSession::explicitly_selected_cell(&**self)
+    }
+
     fn select_cells(&mut self, anchor_cell: usize, focus_cell: usize) -> Result<(), String> {
         WordSession::select_cells(&mut **self, anchor_cell, focus_cell)
     }
