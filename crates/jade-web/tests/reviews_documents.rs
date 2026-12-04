@@ -4,12 +4,60 @@
 //! one by one, accepted or rejected one at a time or all at once.
 
 mod common;
-use common::{contract, typed};
+use common::{contract, open_bytes, typed};
+use jade_web::word::markup::{describe_formatting, kind_key, MarkupOptions};
+use jade_web::word::new::{blank_document, Blank};
+use jade_web::word::package::Package;
 use jade_web::word::review::WordReview;
 use jade_web::word::reviewer::Reviewer;
 
 fn jade() -> Reviewer {
     Reviewer::named("jade")
+}
+
+#[test]
+fn a_tracked_section_layout_change_is_reviewed_as_formatting() {
+    let mut package = Package::open(&blank_document(Blank::Japanese)).unwrap();
+    let main = package.main().to_owned();
+    package.put_bytes(
+        &main,
+        br#"
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>Page setup</w:t></w:r></w:p>
+            <w:sectPr>
+              <w:pgMar w:top="1800"/>
+              <w:sectPrChange w:id="7" w:author="Reviewer">
+                <w:sectPr><w:pgMar w:top="1440"/></w:sectPr>
+              </w:sectPrChange>
+            </w:sectPr>
+          </w:body>
+        </w:document>
+    "#
+        .to_vec(),
+    );
+    let document = open_bytes(&package.write().unwrap());
+
+    let revision = document
+        .revisions()
+        .into_iter()
+        .find(|revision| revision.kind == "sectionFormat")
+        .unwrap();
+    assert!(revision.is_formatting());
+    assert_eq!(kind_key(&revision), "review.kind.formatted");
+    assert_eq!(
+        describe_formatting(&document, &revision),
+        ["review.format.section"]
+    );
+    let mut options = MarkupOptions {
+        formatting: true,
+        insertions_deletions: false,
+        ..Default::default()
+    };
+    assert!(options.shows(&revision));
+    options.formatting = false;
+    options.insertions_deletions = true;
+    assert!(!options.shows(&revision));
 }
 
 #[test]

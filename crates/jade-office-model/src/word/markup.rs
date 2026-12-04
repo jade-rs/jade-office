@@ -259,6 +259,9 @@ pub fn describe_formatting<S: WordSession + ?Sized>(
     if !revision.is_formatting() {
         return Vec::new();
     }
+    if revision.kind == "sectionFormat" {
+        return vec!["review.format.section"];
+    }
     let Some(paragraph) = session.word_document().paragraph(revision.paragraph) else {
         return Vec::new();
     };
@@ -287,7 +290,7 @@ pub fn kind_key(revision: &Revision) -> &'static str {
         "deleted" => "review.kind.deleted",
         "movedFrom" => "review.kind.moved_from",
         "movedTo" => "review.kind.moved_to",
-        "formatted" | "runFormat" | "paragraphFormat" => "review.kind.formatted",
+        _ if revision.is_formatting() => "review.kind.formatted",
         "insertedRow" => "review.kind.inserted_row",
         "deletedRow" => "review.kind.deleted_row",
         kind if kind.to_ascii_lowercase().starts_with("ins") => "review.kind.inserted",
