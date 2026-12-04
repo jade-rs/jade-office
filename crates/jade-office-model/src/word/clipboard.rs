@@ -9,9 +9,9 @@
 //! pastes it whenever the clipboard still holds that text.
 
 use jade_docx_headless_api::{
-    HeadlessCommand, HeadlessQuery, HeadlessQueryResult, HeadlessRuby, HeadlessRunStyle,
-    HeadlessSectionBreakType, HeadlessSectionLayout, HeadlessSectionLayoutPatch,
-    HeadlessSectionScope, HeadlessTableCellSelection,
+    HeadlessCommand, HeadlessRuby, HeadlessRunStyle, HeadlessSectionBreakType,
+    HeadlessSectionLayout, HeadlessSectionLayoutPatch, HeadlessSectionScope,
+    HeadlessTableCellSelection,
 };
 
 use jade_docx_editor::commands::hyperlink::InsertHyperlinkCommand;
@@ -22,6 +22,7 @@ use jade_docx_editor::commands::paste_object::PasteObjectCommand;
 use jade_docx_editor::commands::table_format::{SetTableFormatCommand, TableFormat};
 use jade_docx_editor::commands::{Command, CommandContext, CommandError, CommandResult};
 use jade_docx_editor::document::{RunFieldKind, RunImageKind, RunImageLayout};
+use jade_docx_editor::headless_api::paragraph_content_snapshot;
 use jade_docx_editor::word_document::objects::ObjectClip;
 use jade_docx_editor::word_document::{FloatingObjectKind, FloatingObjectTarget, WordDocument};
 use jade_docx_editor::word_document::{ParagraphStory, TableCellRectangle, WordDocumentSnapshot};
@@ -30,7 +31,7 @@ use std::rc::Rc;
 
 use super::asian::ruby_alignment;
 use super::references::edit_document;
-use super::{query, Position, WordFormatting, WordSession};
+use super::{Position, WordFormatting, WordSession};
 
 /// A run of copied text and its character formatting.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -686,11 +687,7 @@ fn note_runs(
     let Some(surface) = note_surface(document, footnote, id, 0) else {
         return Vec::new();
     };
-    let Some(HeadlessQueryResult::Paragraph {
-        value: Some(snapshot),
-        ..
-    }) = query(document, HeadlessQuery::Paragraph { paragraph: surface })
-    else {
+    let Some(snapshot) = paragraph_content_snapshot(document, surface) else {
         return Vec::new();
     };
     snapshot
@@ -1369,14 +1366,7 @@ pub trait WordClipboard: WordSession {
             None => clipboard_paragraphs(document, start.paragraph, end.paragraph),
         };
         for &index in &selected {
-            let Some(HeadlessQueryResult::Paragraph {
-                value: Some(snapshot),
-                ..
-            }) = query(
-                self.word_document(),
-                HeadlessQuery::Paragraph { paragraph: index },
-            )
-            else {
+            let Some(snapshot) = paragraph_content_snapshot(document, index) else {
                 continue;
             };
             let from = if rectangle.is_none() && index == start.paragraph {
@@ -2557,11 +2547,7 @@ pub trait WordClipboard: WordSession {
         let Some(surface) = note_surface(document, note.footnote, &id, 0) else {
             return Ok(());
         };
-        let Some(HeadlessQueryResult::Paragraph {
-            value: Some(snapshot),
-            ..
-        }) = query(document, HeadlessQuery::Paragraph { paragraph: surface })
-        else {
+        let Some(snapshot) = paragraph_content_snapshot(document, surface) else {
             return Ok(());
         };
         let joined: String = note.runs.iter().map(|run| run.text.as_str()).collect();
