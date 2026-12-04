@@ -212,10 +212,12 @@ impl RichClipboardCopy {
         // An external editor may retain the identity attribute while changing
         // the formatting. Compare the exported representation as well, retaining
         // richer in-process properties only for an unchanged copy.
-        text.replace("\r\n", "\n").replace('\r', "\n")
-            == self.text.replace("\r\n", "\n").replace('\r', "\n")
+        let same_text = text == self.text
+            || text.replace("\r\n", "\n").replace('\r', "\n")
+                == self.text.replace("\r\n", "\n").replace('\r', "\n");
+        same_text
             && marker_present
-            && RichClip::from_html(html) == RichClip::from_html(&self.html)
+            && (html == self.html || RichClip::from_html(html) == RichClip::from_html(&self.html))
     }
 }
 
@@ -2911,6 +2913,28 @@ impl<T: WordSession + ?Sized> WordClipboard for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browser_clipboard_matches_identical_and_reserialized_content() {
+        let marker = "copy-42";
+        let text = "Alpha\nBeta";
+        let copy = RichClipboardCopy::new(RichClip::from_text(text), text.into(), marker.into());
+        let html = copy.html();
+        assert!(copy.matches(text, Some(html)));
+        assert!(copy.matches("Alpha\r\nBeta", Some(html)));
+        let reserialized = html.replace(
+            "data-jade-clipboard=\"copy-42\"",
+            "data-jade-clipboard='copy-42'",
+        );
+        assert!(copy.matches(text, Some(&reserialized)));
+        assert!(!copy.matches(text, Some(&html.replace("Alpha", "<b>Alpha</b>"))));
+        assert!(!copy.matches(text, Some(&html.replace(marker, "copy-43"))));
+        assert!(!copy.matches("Alpha", Some(html)));
+        assert!(!copy.matches(text, None));
+
+        let empty = RichClipboardCopy::new(RichClip::default(), String::new(), marker.into());
+        assert!(!empty.matches("", Some(empty.html())));
+    }
 
     #[test]
     fn the_plain_text_joins_paragraphs_with_newlines() {
