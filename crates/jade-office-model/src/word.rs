@@ -1443,11 +1443,7 @@ pub trait WordFormatting: WordSession {
             return None;
         }
         let start = rectangle.paragraphs(document).next()?;
-        let cell = self.cell_layout(self.cell_id_for_paragraph(start)?)?;
-        let order = self.table_order_for(cell.table_id)?;
-        if !std::ptr::eq(table, document.table_by_order(order)?) {
-            return None;
-        }
+        let order = rectangle.table_order(document)?;
         let cut = CutTable {
             delete: DeleteTableCommand::new(order),
             start,

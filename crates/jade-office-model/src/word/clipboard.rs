@@ -256,6 +256,8 @@ pub struct ClipTable {
     /// alignment, indent, borders, margins, vertical alignment, text
     /// direction — when the copy was made here.
     pub format: Option<TableFormat>,
+    /// The authored grid when one of its cells contains a nested table.
+    pub nested_grid: Option<jade_docx_editor::word_document::NestedTableClipboard>,
 }
 
 impl ClipTable {
@@ -891,6 +893,7 @@ fn clip_table(
         merges,
         rows: own_rows,
         format: None,
+        nested_grid: None,
     }
 }
 
@@ -911,6 +914,15 @@ fn join_cell_paragraphs(clip: &mut RichClip) {
             source += 1;
         }
         let first = joined.len();
+        if table.nested_grid.is_some() {
+            table.first = first;
+            for _ in 0..table.cells {
+                map[source] = (joined.len(), 0);
+                joined.push(clip.paragraphs[source].clone());
+                source += 1;
+            }
+            continue;
+        }
         let counts = if table.cell_paragraphs.is_empty() {
             vec![1; table.cells]
         } else {
@@ -1761,6 +1773,18 @@ pub trait WordClipboard: WordSession {
         }
         let tables = match &rectangle {
             Some(rectangle) => copied_rectangle(document, rectangle, paragraphs.len())
+                .or_else(|| {
+                    let grid = document.copy_nested_table(rectangle)?;
+                    if grid.paragraph_count() != paragraphs.len() {
+                        return None;
+                    }
+                    Some(ClipTable {
+                        cells: paragraphs.len(),
+                        columns: rectangle.table(document)?.columns.len(),
+                        nested_grid: Some(grid),
+                        ..ClipTable::default()
+                    })
+                })
                 .into_iter()
                 .collect(),
             None => self.copied_tables(&selected),
@@ -1921,6 +1945,7 @@ pub trait WordClipboard: WordSession {
             return Ok(None);
         };
         if table.first != 0
+            || table.nested_grid.is_some()
             || table.columns == 0
             || !table.cell_spans.is_empty()
             || !table.merges.is_empty()
@@ -2075,7 +2100,8 @@ pub trait WordClipboard: WordSession {
     ) -> Result<Position, String> {
         let objects = clip.objects();
         let styled = clip.tables.iter().any(|table| {
-            table.style_id.is_some()
+            table.nested_grid.is_some()
+                || table.style_id.is_some()
                 || !table.widths.is_empty()
                 || !table.shading.is_empty()
                 || !table.merges.is_empty()
@@ -2113,6 +2139,14 @@ pub trait WordClipboard: WordSession {
         let mark = self.begin_edit_group();
         let result = (|| {
             self.apply_commands(commands, false)?;
+            for table in &clip.tables {
+                if let Some(grid) = &table.nested_grid {
+                    let &(first, _) = starts
+                        .get(table.first)
+                        .ok_or("the pasted table has no first paragraph")?;
+                    self.execute_command(Box::new(grid.wrap_paragraphs(first)), false)?;
+                }
+            }
             let end_id = self
                 .word_document()
                 .paragraph(end.0)
@@ -2146,6 +2180,9 @@ pub trait WordClipboard: WordSession {
             // Each pasted table takes the style, column widths and cell
             // shading the copied one had.
             for table in &clip.tables {
+                if table.nested_grid.is_some() {
+                    continue;
+                }
                 let Some(&(paragraph, _)) = starts.get(table.first) else {
                     continue;
                 };
@@ -2583,15 +2620,17 @@ pub trait WordClipboard: WordSession {
     /// `clip` as it can be pasted at `at`: a table that would share its
     /// first cell with the text before the caret, or its last with the text
     /// after it, gets a paragraph of its own there, as Word puts a pasted
-    /// table on lines of its own. In a table cell, where Word would nest
-    /// it, the cells come in as paragraphs.
+    /// table on lines of its own. A copied nested grid can also be pasted
+    /// into a destination cell.
     fn with_room_for_tables(&self, clip: &RichClip, at: Position) -> RichClip {
         let mut clip = clip.clone();
-        if clip.tables.is_empty() {
-            return clip;
+        if !self.word_document().is_body_paragraph_surface(at.0) {
+            clip.tables.retain(|table| table.nested_grid.is_none());
         }
         if self.cell_id_for_paragraph(at.0).is_some() {
-            clip.tables.clear();
+            clip.tables.retain(|table| table.nested_grid.is_some());
+        }
+        if clip.tables.is_empty() {
             return clip;
         }
         if clip.tables[0].first == 0 && at.1 > 0 {
@@ -2848,6 +2887,9 @@ fn push_paste_commands(
     // Then the tables, from their cells' paragraphs; that keeps the
     // paragraphs where they are, so what follows still finds them.
     for table in &clip.tables {
+        if table.nested_grid.is_some() {
+            continue;
+        }
         let (Some(first), Some(last)) = (
             starts.get(table.first),
             starts.get(table.first + table.cells - 1),
