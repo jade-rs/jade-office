@@ -1178,8 +1178,8 @@ fn copied_rows_pasted_in_a_table_go_in_as_rows() {
         )
         .unwrap();
     let first = cell_paragraph(&document, 0, 0, 0);
-    let second_row = cell_paragraph(&document, 0, 1, 0);
-    document.select((first, 0), (second_row, 0)).unwrap();
+    document.place_caret(first, 0);
+    document.select_table_part(TablePart::Row).unwrap();
     let clip = document.copy_rich().unwrap();
     assert_eq!(clip.tables.len(), 1);
 
@@ -1312,8 +1312,8 @@ fn rows_pasted_in_a_table_keep_their_own_heights() {
         )
         .unwrap();
     let first = cell_paragraph(&document, 0, 0, 0);
-    let second_row = cell_paragraph(&document, 0, 1, 0);
-    document.select((first, 0), (second_row, 0)).unwrap();
+    document.place_caret(first, 0);
+    document.select_table_part(TablePart::Row).unwrap();
     let clip = document.copy_rich().unwrap();
     let heights = |document: &EditableDocument| {
         document
@@ -1772,8 +1772,9 @@ fn keep_text_only_in_a_table_does_not_insert_rows() {
     use jade_web::word::clipboard::{PasteMode, WordClipboard};
     let mut document = with_table(2, 2);
     fill(&mut document, 0, &[&["A", "B"], &["C", "D"]]);
-    let second_row = cell_paragraph(&document, 0, 1, 0);
-    document.select((0, 0), (second_row, 0)).unwrap();
+    let first = cell_paragraph(&document, 0, 0, 0);
+    document.place_caret(first, 0);
+    document.select_table_part(TablePart::Row).unwrap();
     let clip = document.copy_rich().unwrap();
     assert_eq!(clip.tables.len(), 1);
     assert_eq!(clip.plain_text(), "A\nB\n");
@@ -2036,4 +2037,24 @@ fn cutting_a_diagonal_selection_copies_the_cells_it_clears() {
         target.paste_rich(&clip).unwrap();
         assert_eq!(cell_texts(&target, 0), [["a1", "b1"], ["a2", "b2"]]);
     }
+}
+
+#[test]
+fn cutting_a_column_selection_ending_in_an_empty_cell_keeps_its_neighbors() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut document = with_table(2, 3);
+    fill(&mut document, 0, &[&["a1", "b1", "c1"], &["", "b2", "c2"]]);
+    let first = cell_paragraph(&document, 0, 0, 0);
+    let last = cell_paragraph(&document, 0, 1, 0);
+    document.select((first, 0), (last, 0)).unwrap();
+    assert_eq!(document.selected_text().as_deref(), Some("a1\n"));
+    let clip = document.copy_rich().unwrap();
+    assert_eq!(clip.plain_text(), "a1\n");
+    assert_eq!(clip.tables[0].columns, 1);
+    document.delete(false).unwrap();
+    assert_eq!(
+        cell_texts(&document, 0),
+        [["", "b1", "c1"], ["", "b2", "c2"]]
+    );
 }
