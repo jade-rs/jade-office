@@ -1585,14 +1585,15 @@ impl DocView {
         let Some(text) = document.selected_text() else {
             return;
         };
-        let clip =
-            jade_web::word::clipboard::WordClipboard::copy_rich(document.as_ref()).map(|clip| {
-                word_clipboard::RichCopy::new(
-                    clip,
-                    text.clone(),
-                    format!("{}-{}", js_sys::Date::now(), js_sys::Math::random()),
-                )
-            });
+        let clip = jade_web::word::clipboard::WordClipboard::copy_rich(document.as_ref());
+        let copied_grid = clip.as_ref().is_some_and(|clip| !clip.tables.is_empty());
+        let clip = clip.map(|clip| {
+            word_clipboard::RichCopy::new(
+                clip,
+                text.clone(),
+                format!("{}-{}", js_sys::Date::now(), js_sys::Math::random()),
+            )
+        });
         let item = if let Some(clip) = &clip {
             gpui::ClipboardItem::new_string_with_json_metadata(
                 text,
@@ -1606,7 +1607,7 @@ impl DocView {
         word_views::prefs::note_copy(&self.name);
         cx.write_to_clipboard(item);
         if cut {
-            self.word_edit(cx, |document| document.delete(true));
+            self.word_edit(cx, |document| document.cut_selection(copied_grid));
         }
     }
 

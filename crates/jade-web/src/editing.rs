@@ -1452,6 +1452,16 @@ impl EditableDocument {
         Ok(())
     }
 
+    /// Removes the selection after copying it to the clipboard.
+    pub fn cut_selection(&mut self, copied_grid: bool) -> Result<(), String> {
+        self.typing_run = None;
+        self.goal_x = None;
+        if let Some(result) = WordFormatting::cut_selected_whole_table(self, copied_grid) {
+            return result.map(|_| ());
+        }
+        self.replace_selection("")
+    }
+
     /// Backspace (`backwards`) or Delete: one character, joining paragraphs
     /// at their edges.
     pub fn delete(&mut self, backwards: bool) -> Result<(), String> {
