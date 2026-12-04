@@ -27,6 +27,7 @@ use jade_docx_headless_api::{
     HeadlessTableCellSelection,
 };
 pub use jade_docx_layout::selection::CellLayout;
+use jade_docx_layout::selection::CellRectSelection;
 use jade_selection::{SelectionRange, TextPosition};
 
 pub mod accessibility;
@@ -666,13 +667,9 @@ trait Helpers: WordSession {
             .and_then(|layout| layout.paragraphs.first().copied())
     }
 
-    /// The rows and the columns a selection of two or more cells of the
-    /// table spans, as inclusive ranges. `None` for a caret or a selection
-    /// inside one cell.
-    fn selected_cell_lines(
-        &self,
-        table_order_index: usize,
-    ) -> Option<((usize, usize), (usize, usize))> {
+    /// The cells selected in the table, including merged cells that meet
+    /// the selection and the rows and columns they span.
+    fn selected_cell_rectangle(&self, table_order_index: usize) -> Option<CellRectSelection> {
         let range = self.selection_range()?;
         let layout = |paragraph: usize| {
             self.cell_id_for_paragraph(paragraph)
@@ -688,13 +685,17 @@ trait Helpers: WordSession {
         {
             return None;
         }
-        let last = |cell: &CellLayout| cell.column + cell.column_span.max(1) - 1;
-        Some((
-            (anchor.row.min(focus.row), anchor.row.max(focus.row)),
-            (
-                anchor.column.min(focus.column),
-                last(anchor).max(last(focus)),
-            ),
+        let cells = self
+            .cell_layouts()
+            .iter()
+            .filter(|cell| cell.table_id == anchor.table_id)
+            .map(CellLayout::grid_cell)
+            .collect::<Vec<_>>();
+        Some(CellRectSelection::between(
+            anchor.table_id,
+            &cells,
+            anchor.grid_cell(),
+            focus.grid_cell(),
         ))
     }
 
@@ -1188,14 +1189,14 @@ pub trait WordFormatting: WordSession {
         // 行の削除 and 列の削除 take every row or column the selection
         // spans, as in Word; all of them is the whole table.
         let by_row = matches!(command, TableCommand::DeleteRow);
-        if let (true, Some((rows, columns))) = (
+        if let (true, Some(rectangle)) = (
             by_row || matches!(command, TableCommand::DeleteColumn),
-            self.selected_cell_lines(table_order_index),
+            self.selected_cell_rectangle(table_order_index),
         ) {
             let ((first, last), total) = if by_row {
-                (rows, cell.rows)
+                (rectangle.rows, cell.rows)
             } else {
-                (columns, cell.columns)
+                (rectangle.columns, cell.columns)
             };
             if last > first {
                 if last - first + 1 >= total {
@@ -1412,9 +1413,9 @@ pub trait WordFormatting: WordSession {
         let range = self.selection_range()?;
         let cell = self.table_cell_of(range.focus.paragraph)?;
         let table_order_index = cell.table_order_index;
-        let (rows, columns) = self.selected_cell_lines(table_order_index)?;
-        let whole_rows = columns == (0, cell.columns - 1);
-        let whole_columns = rows == (0, cell.rows - 1);
+        let rectangle = self.selected_cell_rectangle(table_order_index)?;
+        let whole_rows = rectangle.columns == (0, cell.columns - 1);
+        let whole_columns = rectangle.rows == (0, cell.rows - 1);
         if backwards && (whole_rows || whole_columns) {
             let command = match (whole_rows, whole_columns) {
                 (true, true) => TableCommand::DeleteTable,
@@ -1425,17 +1426,16 @@ pub trait WordFormatting: WordSession {
         }
         // Each cell's text goes, last paragraph first so the earlier ones
         // keep their numbers.
-        let table_id = self
-            .cell_id_for_paragraph(range.focus.paragraph)
-            .and_then(|id| self.cell_layout(id))?
-            .table_id;
         let mut spans: Vec<(usize, usize)> = self
             .cell_layouts()
             .iter()
-            .filter(|layout| layout.table_id == table_id)
             .filter(|layout| {
-                (rows.0..=rows.1).contains(&layout.row)
-                    && (columns.0..=columns.1).contains(&layout.column)
+                rectangle.contains(
+                    layout.table_id,
+                    layout.row,
+                    layout.column,
+                    layout.column_span,
+                )
             })
             .filter_map(|layout| Some((*layout.paragraphs.first()?, *layout.paragraphs.last()?)))
             .collect();

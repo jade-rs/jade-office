@@ -2040,6 +2040,60 @@ fn cutting_a_diagonal_selection_copies_the_cells_it_clears() {
 }
 
 #[test]
+fn cutting_across_a_merged_cell_copies_the_expanded_rectangle() {
+    use jade_web::word::clipboard::WordClipboard;
+    use jade_web::word::headless::{HeadlessCommand, HeadlessTableCellSelection};
+
+    let mut document = with_table(3, 3);
+    fill(
+        &mut document,
+        0,
+        &[
+            &["a1", "b1", "c1"],
+            &["a2", "b2", "c2"],
+            &["a3", "b3", "c3"],
+        ],
+    );
+    let cell = |column| HeadlessTableCellSelection {
+        row: 1,
+        column,
+        column_span: 1,
+    };
+    document
+        .apply_command(
+            HeadlessCommand::MergeTableCells {
+                table_order_index: 0,
+                selected_cells: vec![cell(0), cell(1)],
+            },
+            false,
+        )
+        .unwrap();
+
+    let first = cell_paragraph(&document, 0, 0, 1);
+    let last = cell_paragraph(&document, 0, 2, 1);
+    document.select((first, 1), (last, 1)).unwrap();
+    let expected = "a1\nb1\na2\nb2\na3\nb3";
+    assert_eq!(document.selected_text().as_deref(), Some(expected));
+    let clip = document.copy_rich().unwrap();
+    assert_eq!(clip.plain_text(), expected);
+
+    document.delete(false).unwrap();
+    assert_eq!(
+        cell_texts(&document, 0),
+        [vec!["", "", "c1"], vec!["", "c2"], vec!["", "", "c3"]]
+    );
+    let mut target = blank();
+    target.place_caret(0, 0);
+    target.paste_rich(&clip).unwrap();
+    assert_eq!(
+        cell_texts(&target, 0),
+        [vec!["a1", "b1"], vec!["a2\nb2"], vec!["a3", "b3"]]
+    );
+    let pasted = target.word_document().table_by_order(0).unwrap();
+    assert_eq!(pasted.rows[1].cells[0].span, Some(2));
+}
+
+#[test]
 fn cutting_a_column_selection_ending_in_an_empty_cell_keeps_its_neighbors() {
     use jade_web::word::clipboard::WordClipboard;
 
