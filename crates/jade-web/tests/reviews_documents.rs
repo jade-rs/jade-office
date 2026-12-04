@@ -101,6 +101,25 @@ fn a_comment_is_written_answered_resolved_and_deleted() {
 }
 
 #[test]
+fn repeated_tracked_delete_advances_past_the_struck_text() {
+    let mut document = contract();
+    let paragraph = typed(&mut document, "aé界");
+    let original = document.paragraph_text(paragraph).unwrap();
+    document.set_tracking_changes(true, &jade()).unwrap();
+    document.place_caret(paragraph, 0);
+
+    for offset in [1, 3, 6] {
+        document.delete(false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph, offset)));
+    }
+    document.decide_all_revisions(true).unwrap();
+    assert_eq!(
+        document.paragraph_text(paragraph).as_deref(),
+        Some(&original[6..])
+    );
+}
+
+#[test]
 fn tracked_changes_are_walked_and_decided_one_at_a_time() {
     let mut document = contract();
     let paragraph = typed(&mut document, "");

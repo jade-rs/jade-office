@@ -165,6 +165,34 @@ pub fn pane(view: &DocumentView, cx: &mut Context<DocumentView>) -> Option<AnyEl
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn repeated_tracked_delete_advances_past_the_struck_text(cx: &mut gpui::TestAppContext) {
+        use gpui::Focusable;
+        use jade_office_model::word::new::{blank_document, Blank};
+
+        let bytes = blank_document(Blank::English);
+        let (view, cx) = cx.add_window_view(|_window, cx| {
+            crate::untitled_view(&bytes, "tracked-delete.docx", cx).unwrap()
+        });
+        cx.update(|window, cx| window.focus(&view.focus_handle(cx)));
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            view.insert_at = (0, 0);
+            view.caret = view.document.place_caret(0, 0);
+        });
+        cx.simulate_input("aé界");
+        view.update(cx, |view, cx| {
+            view.toggle_tracking(cx);
+            view.insert_at = (0, 0);
+            view.caret = view.document.place_caret(0, 0);
+        });
+
+        for offset in [1, 3, 6] {
+            cx.simulate_keystrokes("delete");
+            view.update(cx, |view, _| assert_eq!(view.insert_at, (0, offset)));
+        }
+    }
+
     /// Bold put on with changes tracked is a formatting change the pane
     /// names as Word's balloon does; rejected from the pane, the text is not
     /// bold any more. Centring the paragraph is the paragraph's own change.
