@@ -2222,25 +2222,53 @@ fn cutting_a_tracked_table_keeps_the_grid_and_records_the_removed_text() {
 }
 
 #[test]
-fn cutting_a_table_whose_clipboard_fragment_has_no_grid_keeps_the_outer_grid() {
+fn cutting_a_row_moves_its_nested_table_without_removing_the_outer_grid() {
     use jade_web::word::clipboard::WordClipboard;
 
-    let mut document = with_table(2, 2);
-    let host = cell_paragraph(&document, 0, 0, 1);
-    document.place_caret(host, 0);
-    WordFormatting::insert_table(&mut document, 2, 2).unwrap();
-    fill(&mut document, 1, &[&["inner", ""], &["", ""]]);
-    let first = cell_paragraph(&document, 0, 0, 0);
-    document.place_caret(first, 0);
-    document.select_table_part(TablePart::Row).unwrap();
-    let clip = document.copy_rich().unwrap();
-    assert!(clip.tables.is_empty());
-    assert!(clip.plain_text().contains("inner"));
+    for last_inner_cell in ["inner-d", ""] {
+        let mut source = with_table(2, 2);
+        fill(
+            &mut source,
+            0,
+            &[&["left", "before"], &["below-a", "below-b"]],
+        );
+        let host = cell_paragraph(&source, 0, 0, 1);
+        source.place_caret(host, "before".len());
+        WordFormatting::insert_table(&mut source, 2, 2).unwrap();
+        fill(
+            &mut source,
+            1,
+            &[&["inner-a", "inner-b"], &["inner-c", last_inner_cell]],
+        );
+        let first = cell_paragraph(&source, 0, 0, 0);
+        source.place_caret(first, 0);
+        source.select_table_part(TablePart::Row).unwrap();
+        let clip = source.copy_rich().unwrap();
+        assert!(clip.plain_text().contains("inner-a"));
+        assert!(!clip.plain_text().contains("below-a"));
 
-    document.cut_selection(!clip.tables.is_empty()).unwrap();
-    assert_eq!(document.word_document().table_dimensions(0), Some((2, 2)));
-    assert!(document.undo().unwrap());
-    assert_eq!(cell_texts(&document, 1)[0][0], "inner");
+        let original = source.export_docx().unwrap();
+        source.cut_selection(!clip.tables.is_empty()).unwrap();
+        assert_eq!(source.word_document().table_dimensions(0), Some((2, 2)));
+        assert!(source.word_document().table_dimensions(1).is_none());
+        assert_eq!(cell_texts(&source, 0), [["", ""], ["below-a", "below-b"]]);
+        source.undo().unwrap();
+        assert_eq!(source.export_docx().unwrap(), original);
+        source.redo().unwrap();
+        assert!(source.word_document().table_dimensions(1).is_none());
+
+        let mut target = blank();
+        target.place_caret(0, 0);
+        target.paste_rich(&clip).unwrap();
+        let reopened = open_bytes(&target.export_docx().unwrap());
+        assert_eq!(reopened.word_document().table_dimensions(0), Some((1, 2)));
+        assert_eq!(cell_texts(&reopened, 0), [["left", "before"]]);
+        assert_eq!(reopened.word_document().table_dimensions(1), Some((2, 2)));
+        assert_eq!(
+            cell_texts(&reopened, 1),
+            [["inner-a", "inner-b"], ["inner-c", last_inner_cell]]
+        );
+    }
 }
 
 #[test]
