@@ -3440,6 +3440,7 @@ review.format.position	Position
 review.format.style	Character style
 review.format.other	Character formatting
 review.format.paragraph	Paragraph formatting
+review.format.section	Section formatting
 review.kind.inserted	Inserted
 review.kind.deleted	Deleted
 review.kind.moved_from	Moved from

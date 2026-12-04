@@ -3440,6 +3440,7 @@ review.format.position	文字位置
 review.format.style	文字スタイル
 review.format.other	文字書式
 review.format.paragraph	段落の書式
+review.format.section	セクションの書式
 review.kind.inserted	挿入
 review.kind.deleted	削除
 review.kind.moved_from	移動元
