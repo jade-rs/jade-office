@@ -17,7 +17,9 @@
 //! row and column, none of which the caret knows; the cell registry of the
 //! last paint bridges the two, as the browser runtime does.
 
-use jade_docx_editor::commands::Command;
+use jade_docx_editor::commands::delete_table::DeleteTableCommand;
+use jade_docx_editor::commands::snapshot_edit::PackageSnapshotCommand;
+use jade_docx_editor::commands::{Command, CommandContext, CommandResult};
 use jade_docx_editor::headless_api::execute_headless_queries_on_document;
 use jade_docx_editor::word_document::WordDocument;
 use jade_docx_headless_api::{
@@ -766,6 +768,30 @@ trait Helpers: WordSession {
 
 impl<T: WordSession + ?Sized> Helpers for T {}
 
+struct CutTable {
+    delete: DeleteTableCommand,
+    start: usize,
+}
+
+impl Command for CutTable {
+    fn name(&self) -> &'static str {
+        "cut_table"
+    }
+
+    fn apply(&mut self, ctx: &mut CommandContext<'_>) -> CommandResult<()> {
+        self.delete.apply(ctx)?;
+        let paragraph = self
+            .start
+            .min(ctx.document.paragraph_count().saturating_sub(1));
+        *ctx.selection = Some(SelectionRange::collapsed(TextPosition::new(paragraph, 0)));
+        Ok(())
+    }
+
+    fn undo(&mut self, ctx: &mut CommandContext<'_>) -> CommandResult<()> {
+        self.delete.undo(ctx)
+    }
+}
+
 /// The ribbon's commands and what it shows as current, for every session.
 pub trait WordFormatting: WordSession {
     /// The run style at a position: what the ribbon shows for the caret.
@@ -1402,6 +1428,37 @@ pub trait WordFormatting: WordSession {
         let position = (paragraph, 0);
         self.collapse_to(position);
         Ok(position)
+    }
+
+    /// Cuts a whole body table after its grid has been copied to the clipboard.
+    /// Partial selections and tracked cuts use the ordinary range replacement.
+    fn cut_selected_whole_table(&mut self, copied_grid: bool) -> Option<Result<Position, String>> {
+        let document = self.word_document();
+        if !copied_grid || document.revision_session().is_some() {
+            return None;
+        }
+        let rectangle = document.table_cell_rectangle(self.selection_range()?)?;
+        let table = rectangle.table(document)?;
+        if rectangle.cells().len() != table.rows.iter().map(|row| row.cells.len()).sum::<usize>() {
+            return None;
+        }
+        let start = rectangle.paragraphs(document).next()?;
+        let cell = self.cell_layout(self.cell_id_for_paragraph(start)?)?;
+        let order = self.table_order_for(cell.table_id)?;
+        if !std::ptr::eq(table, document.table_by_order(order)?) {
+            return None;
+        }
+        let cut = CutTable {
+            delete: DeleteTableCommand::new(order),
+            start,
+        };
+        Some(
+            self.execute_command(
+                Box::new(PackageSnapshotCommand::wrapping(Box::new(cut))),
+                false,
+            )
+            .map(|()| (start.min(self.paragraph_total().saturating_sub(1)), 0)),
+        )
     }
 
     /// Backspace or Delete with two or more cells selected, as Word takes

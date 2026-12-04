@@ -3838,20 +3838,26 @@ impl DocumentView {
     /// The selection's text onto the clipboard, and its formatting beside it
     /// for a paste in this app that finds that text still there.
     fn copy(&mut self, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
+    }
+
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
         word_views::paste::note_copy(self);
         if word_views::select::copy(self, cx) {
-            return;
+            return false;
         }
         let Some(text) = self.document.selected_text() else {
-            return;
+            return false;
         };
         let clip = WordClipboard::copy_rich(&self.document);
+        let copied_grid = clip.as_ref().is_some_and(|clip| !clip.tables.is_empty());
         RICH_CLIP.with(|kept| *kept.borrow_mut() = clip);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        copied_grid
     }
 
     fn cut(&mut self, cx: &mut Context<Self>) {
-        self.copy(cx);
+        let copied_grid = self.copy_selection(cx);
         if word_views::modes::read_only(self) {
             return;
         }
@@ -3859,7 +3865,9 @@ impl DocumentView {
             return;
         }
         let page = self.caret_page_1idx();
-        if let Ok(caret) = self.document.replace_selection("", page) {
+        let cut = WordFormatting::cut_selected_whole_table(&mut self.document, copied_grid)
+            .unwrap_or_else(|| self.document.replace_selection("", page));
+        if let Ok(caret) = cut {
             self.insert_at = caret;
             self.caret = self.document.place_caret(caret.0, caret.1);
             self.rebuild_after_edit();

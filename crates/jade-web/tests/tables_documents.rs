@@ -2027,7 +2027,7 @@ fn cutting_a_diagonal_selection_copies_the_cells_it_clears() {
         let clip = document.copy_rich().unwrap();
         assert_eq!(clip.plain_text(), "a1\nb1\na2\nb2");
 
-        document.delete(false).unwrap();
+        document.cut_selection(!clip.tables.is_empty()).unwrap();
         assert_eq!(
             cell_texts(&document, 0),
             [["", "", "c1"], ["", "", "c2"], ["a3", "b3", "c3"]]
@@ -2077,7 +2077,7 @@ fn cutting_across_a_merged_cell_copies_the_expanded_rectangle() {
     let clip = document.copy_rich().unwrap();
     assert_eq!(clip.plain_text(), expected);
 
-    document.delete(false).unwrap();
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
     assert_eq!(
         cell_texts(&document, 0),
         [vec!["", "", "c1"], vec!["", "c2"], vec!["", "", "c3"]]
@@ -2106,9 +2106,139 @@ fn cutting_a_column_selection_ending_in_an_empty_cell_keeps_its_neighbors() {
     let clip = document.copy_rich().unwrap();
     assert_eq!(clip.plain_text(), "a1\n");
     assert_eq!(clip.tables[0].columns, 1);
-    document.delete(false).unwrap();
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
     assert_eq!(
         cell_texts(&document, 0),
         [["", "b1", "c1"], ["", "b2", "c2"]]
     );
+}
+
+#[test]
+fn cutting_a_selected_row_clears_its_text_and_keeps_the_row() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut document = with_table(3, 3);
+    let original = [["a1", "b1", "c1"], ["a2", "b2", "c2"], ["a3", "b3", "c3"]];
+    fill(
+        &mut document,
+        0,
+        &[&original[0], &original[1], &original[2]],
+    );
+    document.place_caret(cell_paragraph(&document, 0, 1, 0), 0);
+    document.select_table_part(TablePart::Row).unwrap();
+    let clip = document.copy_rich().unwrap();
+    assert_eq!(document.selected_text().unwrap(), clip.plain_text());
+
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
+    let expected = [["a1", "b1", "c1"], ["", "", ""], ["a3", "b3", "c3"]];
+    assert_eq!(cell_texts(&document, 0), expected);
+    assert_eq!(
+        cell_texts(&open_bytes(&document.export_docx().unwrap()), 0),
+        expected
+    );
+    assert!(document.undo().unwrap());
+    assert_eq!(cell_texts(&document, 0), original);
+    assert!(document.redo().unwrap());
+    assert_eq!(cell_texts(&document, 0), expected);
+
+    let mut target = blank();
+    target.place_caret(0, 0);
+    target.paste_rich(&clip).unwrap();
+    assert_eq!(cell_texts(&target, 0), [["a2", "b2", "c2"]]);
+}
+
+#[test]
+fn cutting_a_selected_table_removes_its_grid() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut document = with_table(2, 2);
+    fill(&mut document, 0, &[&["a", "b"], &["c", "d"]]);
+    document.place_caret(cell_paragraph(&document, 0, 0, 0), 0);
+    document.select_table_part(TablePart::Table).unwrap();
+    let clip = document.copy_rich().unwrap();
+    assert_eq!(document.selected_text().unwrap(), clip.plain_text());
+
+    let selection = document.selection();
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
+    let caret = document.caret();
+    assert!(caret.is_some());
+    assert_eq!(document.selection(), None);
+    assert!(document.word_document().table_by_order(0).is_none());
+    assert!(open_bytes(&document.export_docx().unwrap())
+        .word_document()
+        .table_by_order(0)
+        .is_none());
+    assert!(document.undo().unwrap());
+    assert_eq!(document.selection(), selection);
+    assert_eq!(cell_texts(&document, 0), [["a", "b"], ["c", "d"]]);
+    assert!(document.redo().unwrap());
+    assert_eq!(document.caret(), caret);
+    assert_eq!(document.selection(), None);
+    assert!(document.word_document().table_by_order(0).is_none());
+
+    let mut target = blank();
+    target.place_caret(0, 0);
+    target.paste_rich(&clip).unwrap();
+    assert_eq!(cell_texts(&target, 0), [["a", "b"], ["c", "d"]]);
+}
+
+#[test]
+fn cutting_a_tracked_table_keeps_the_grid_and_records_the_removed_text() {
+    use jade_web::word::clipboard::WordClipboard;
+    use jade_web::word::review::WordReview;
+    use jade_web::word::reviewer::Reviewer;
+
+    let original = [["a", "b"], ["c", "d"]];
+    let mut document = with_table(2, 2);
+    fill(&mut document, 0, &[&original[0], &original[1]]);
+    document
+        .set_tracking_changes(true, &Reviewer::named("Ann"))
+        .unwrap();
+    document.place_caret(cell_paragraph(&document, 0, 0, 0), 0);
+    document.select_table_part(TablePart::Table).unwrap();
+    let clip = document.copy_rich().unwrap();
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
+
+    let bytes = document.export_docx().unwrap();
+    for accept in [false, true] {
+        let mut reopened = open_bytes(&bytes);
+        let revisions = reopened.revisions();
+        assert_eq!(
+            revisions
+                .iter()
+                .map(|revision| revision.text.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c", "d"]
+        );
+        assert!(revisions.iter().all(|revision| revision.kind == "deleted"));
+        reopened.decide_revisions(&revisions, accept).unwrap();
+        let expected = if accept {
+            [["", ""], ["", ""]]
+        } else {
+            original
+        };
+        assert_eq!(cell_texts(&reopened, 0), expected);
+    }
+}
+
+#[test]
+fn cutting_a_table_whose_clipboard_fragment_has_no_grid_keeps_the_outer_grid() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut document = with_table(2, 2);
+    let host = cell_paragraph(&document, 0, 0, 1);
+    document.place_caret(host, 0);
+    WordFormatting::insert_table(&mut document, 2, 2).unwrap();
+    fill(&mut document, 1, &[&["inner", ""], &["", ""]]);
+    let first = cell_paragraph(&document, 0, 0, 0);
+    let last = cell_paragraph(&document, 0, 1, 1);
+    document.select((first, 0), (last, 0)).unwrap();
+    let clip = document.copy_rich().unwrap();
+    assert!(clip.tables.is_empty());
+    assert!(clip.plain_text().contains("inner"));
+
+    document.cut_selection(!clip.tables.is_empty()).unwrap();
+    assert_eq!(document.word_document().table_dimensions(0), Some((2, 2)));
+    assert!(document.undo().unwrap());
+    assert_eq!(cell_texts(&document, 1)[0][0], "inner");
 }
