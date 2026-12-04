@@ -2767,6 +2767,7 @@ mod tests {
             bottom,
             table_id,
             row,
+            row_span: 1,
             column,
             column_span: 1,
             order: row * 10 + column,
