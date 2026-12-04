@@ -1782,7 +1782,7 @@ pub trait WordClipboard: WordSession {
                     }
                     Some(ClipTable {
                         cells: paragraphs.len(),
-                        columns: rectangle.table(document)?.columns.len(),
+                        columns: grid.column_count(),
                         nested_grid: Some(grid),
                         ..ClipTable::default()
                     })
