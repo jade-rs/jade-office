@@ -1362,6 +1362,7 @@ pub trait WordClipboard: WordSession {
         let mut links: Vec<ClipLink> = Vec::new();
         let mut rubies: Vec<ClipRuby> = Vec::new();
         let mut paragraphs = Vec::new();
+        let rendered_fields = document.rendered_field_lengths();
         let rectangle = document.table_cell_rectangle(range);
         let selected = match &rectangle {
             Some(rectangle) => rectangle.paragraphs(document).collect(),
@@ -1431,12 +1432,6 @@ pub trait WordClipboard: WordSession {
             // is taken at what it shows, and that goes into the copied text.
             let mut splices: Vec<Splice> = Vec::new();
             if let Some(model) = document.paragraph(index) {
-                // Taken out of the lock: positions below take it again.
-                let lengths = document
-                    .rendered_field_lengths()
-                    .lock()
-                    .map(|lengths| lengths.clone())
-                    .unwrap_or_default();
                 let mut run_start = 0;
                 for run in &model.runs {
                     let run_end = run_start + run.text.len();
@@ -1449,9 +1444,10 @@ pub trait WordClipboard: WordSession {
                         continue;
                     };
                     let text = if run.text.is_empty() {
+                        // Release the cache lock before resolving the position.
                         let shown = run
                             .node_id
-                            .and_then(|id| lengths.get(&id).cloned())
+                            .and_then(|id| rendered_fields.lock().ok()?.get(&id).cloned())
                             .unwrap_or_default();
                         let at = document
                             .model_to_rendered_text_position(TextPosition::new(index, run_start))
