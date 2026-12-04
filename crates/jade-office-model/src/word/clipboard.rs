@@ -24,7 +24,7 @@ use jade_docx_editor::commands::{Command, CommandContext, CommandError, CommandR
 use jade_docx_editor::document::{RunFieldKind, RunImageKind, RunImageLayout};
 use jade_docx_editor::word_document::objects::ObjectClip;
 use jade_docx_editor::word_document::{FloatingObjectKind, FloatingObjectTarget, WordDocument};
-use jade_docx_editor::word_document::{ParagraphStory, WordDocumentSnapshot};
+use jade_docx_editor::word_document::{ParagraphStory, TableCellRectangle, WordDocumentSnapshot};
 use jade_selection::{SelectionRange, TextPosition};
 use std::rc::Rc;
 
@@ -720,9 +720,7 @@ fn copied_rows(
     if columns == 0 {
         return None;
     }
-    use jade_docx_reader::document::TableRowHeightRule;
     let mut taken = 0;
-    let mut own_rows = Vec::new();
     let mut rows: Vec<Vec<(usize, &jade_docx_reader::document::TableCell)>> = Vec::new();
     for row in table.rows.iter().skip(first_row) {
         if row.grid_before.unwrap_or(0) > 0 || row.grid_after.unwrap_or(0) > 0 {
@@ -748,22 +746,93 @@ fn copied_rows(
         }
         taken += paragraphs;
         rows.push(cells);
-        let height = row.height.and_then(|height| match row.height_rule {
-            Some(TableRowHeightRule::Auto) => None,
-            rule => Some((height, rule == Some(TableRowHeightRule::Exact))),
-        });
-        if row.is_header || row.cant_split || height.is_some() {
-            own_rows.push(ClipRow {
-                row: rows.len() - 1,
-                header: row.is_header,
-                cant_split: row.cant_split,
-                height,
-            });
-        }
     }
     if rows.is_empty() {
         return None;
     }
+    Some((
+        clip_table(table, first_row, 0..columns, &rows, taken),
+        taken,
+    ))
+}
+
+fn copied_rectangle(
+    document: &WordDocument,
+    rectangle: &TableCellRectangle,
+    paragraphs: usize,
+) -> Option<ClipTable> {
+    use jade_docx_reader::document::BodyElement;
+    let table = rectangle.table(document)?;
+    let first_row = rectangle.cells().first()?.0;
+    let mut bounds = None;
+    let mut taken = 0;
+    let mut rows = Vec::new();
+    for (offset, selected) in rectangle.cells().chunk_by(|a, b| a.0 == b.0).enumerate() {
+        let (index, first) = selected[0];
+        if index != first_row + offset {
+            return None;
+        }
+        let row = &table.rows[index];
+        let span =
+            |cell: &jade_docx_reader::document::TableCell| cell.span.unwrap_or(1).max(1) as usize;
+        let left = row.grid_before.unwrap_or(0) as usize
+            + row.cells[..first].iter().map(span).sum::<usize>();
+        let mut column = left;
+        let mut cells = Vec::with_capacity(selected.len());
+        for &(_, index) in selected {
+            let cell = &row.cells[index];
+            if cell.blocks.is_empty()
+                || !cell
+                    .blocks
+                    .iter()
+                    .all(|block| matches!(block, BodyElement::Paragraph(_)))
+            {
+                return None;
+            }
+            taken += cell.blocks.len();
+            cells.push((column, cell));
+            column += span(cell);
+        }
+        let columns = left..column;
+        if bounds.as_ref().is_some_and(|bounds| *bounds != columns) {
+            return None;
+        }
+        bounds = Some(columns);
+        rows.push(cells);
+    }
+    let columns = bounds?;
+    if taken != paragraphs || columns.end > table.columns.len() {
+        return None;
+    }
+    let mut clip = clip_table(table, first_row, columns, &rows, taken);
+    clip.format = document.table_cell_rectangle_format(rectangle);
+    Some(clip)
+}
+
+fn clip_table(
+    table: &jade_docx_reader::document::Table,
+    first_row: usize,
+    columns: std::ops::Range<usize>,
+    rows: &[Vec<(usize, &jade_docx_reader::document::TableCell)>],
+    taken: usize,
+) -> ClipTable {
+    use jade_docx_reader::document::TableRowHeightRule;
+    let own_rows = table.rows[first_row..first_row + rows.len()]
+        .iter()
+        .enumerate()
+        .filter_map(|(index, row)| {
+            let height = row.height.and_then(|height| match row.height_rule {
+                Some(TableRowHeightRule::Auto) => None,
+                rule => Some((height, rule == Some(TableRowHeightRule::Exact))),
+            });
+            (row.is_header || row.cant_split || height.is_some()).then_some(ClipRow {
+                row: index,
+                header: row.is_header,
+                cant_split: row.cant_split,
+                height,
+            })
+        })
+        .collect();
     let mut counts = Vec::new();
     let mut spans = Vec::new();
     let mut shading = Vec::new();
@@ -778,7 +847,7 @@ fn copied_rows(
                 .get("background-color")
                 .filter(|color| color.starts_with('#') && color.len() == 7)
             {
-                shading.push((row_index, column, color.clone()));
+                shading.push((row_index, column - columns.start, color.clone()));
             }
             let mut row_span = 1;
             if cell.vertical_merge.as_deref() == Some("restart") {
@@ -794,42 +863,38 @@ fn copied_rows(
                 }
             }
             if span > 1 || row_span > 1 {
-                merges.push((row_index, column, span, row_span));
+                merges.push((row_index, column - columns.start, span, row_span));
             }
         }
     }
-    let widths = table
-        .columns
+    let widths = table.columns[columns.clone()]
         .iter()
         .map(|column| column.width)
         .collect::<Option<Vec<f32>>>()
         .unwrap_or_default();
-    Some((
-        ClipTable {
-            first: 0,
-            cells: taken,
-            columns,
-            style_id: table.style_name.clone(),
-            cell_paragraphs: if counts.iter().all(|&count| count == 1) {
-                Vec::new()
-            } else {
-                counts
-            },
-            splits: Vec::new(),
-            split_formats: Vec::new(),
-            widths,
-            shading,
-            cell_spans: if spans.iter().all(|&span| span == 1) {
-                Vec::new()
-            } else {
-                spans
-            },
-            merges,
-            rows: own_rows,
-            format: None,
+    ClipTable {
+        first: 0,
+        cells: taken,
+        columns: columns.len(),
+        style_id: table.style_name.clone(),
+        cell_paragraphs: if counts.iter().all(|&count| count == 1) {
+            Vec::new()
+        } else {
+            counts
         },
-        taken,
-    ))
+        splits: Vec::new(),
+        split_formats: Vec::new(),
+        widths,
+        shading,
+        cell_spans: if spans.iter().all(|&span| span == 1) {
+            Vec::new()
+        } else {
+            spans
+        },
+        merges,
+        rows: own_rows,
+        format: None,
+    }
 }
 
 /// Joins the paragraphs of each of `clip`'s table cells that holds several
@@ -1297,7 +1362,12 @@ pub trait WordClipboard: WordSession {
         let mut links: Vec<ClipLink> = Vec::new();
         let mut rubies: Vec<ClipRuby> = Vec::new();
         let mut paragraphs = Vec::new();
-        let selected = clipboard_paragraphs(document, start.paragraph, end.paragraph);
+        let rendered_fields = document.rendered_field_lengths();
+        let rectangle = document.table_cell_rectangle(range);
+        let selected = match &rectangle {
+            Some(rectangle) => rectangle.paragraphs(document).collect(),
+            None => clipboard_paragraphs(document, start.paragraph, end.paragraph),
+        };
         for &index in &selected {
             let Some(HeadlessQueryResult::Paragraph {
                 value: Some(snapshot),
@@ -1309,24 +1379,24 @@ pub trait WordClipboard: WordSession {
             else {
                 continue;
             };
-            let from = if index == start.paragraph {
+            let from = if rectangle.is_none() && index == start.paragraph {
                 start.offset
             } else {
                 0
             };
-            let to = if index == end.paragraph {
+            let to = if rectangle.is_none() && index == end.paragraph {
                 end.offset
             } else {
                 snapshot.text.len()
             };
             // The reference marks drawn wholly inside the selection.
             let (shown_from, shown_to) = (
-                if index == rendered_start.paragraph {
+                if rectangle.is_none() && index == rendered_start.paragraph {
                     rendered_start.offset
                 } else {
                     0
                 },
-                if index == rendered_end.paragraph {
+                if rectangle.is_none() && index == rendered_end.paragraph {
                     rendered_end.offset
                 } else {
                     usize::MAX
@@ -1362,12 +1432,6 @@ pub trait WordClipboard: WordSession {
             // is taken at what it shows, and that goes into the copied text.
             let mut splices: Vec<Splice> = Vec::new();
             if let Some(model) = document.paragraph(index) {
-                // Taken out of the lock: positions below take it again.
-                let lengths = document
-                    .rendered_field_lengths()
-                    .lock()
-                    .map(|lengths| lengths.clone())
-                    .unwrap_or_default();
                 let mut run_start = 0;
                 for run in &model.runs {
                     let run_end = run_start + run.text.len();
@@ -1380,9 +1444,10 @@ pub trait WordClipboard: WordSession {
                         continue;
                     };
                     let text = if run.text.is_empty() {
+                        // Release the cache lock before resolving the position.
                         let shown = run
                             .node_id
-                            .and_then(|id| lengths.get(&id).cloned())
+                            .and_then(|id| rendered_fields.lock().ok()?.get(&id).cloned())
                             .unwrap_or_default();
                         let at = document
                             .model_to_rendered_text_position(TextPosition::new(index, run_start))
@@ -1704,7 +1769,15 @@ pub trait WordClipboard: WordSession {
                     .map(|section| document.section_layout(Some(section))),
             });
         }
-        let tables = self.copied_tables(&selected);
+        let tables = match &rectangle {
+            Some(rectangle) => copied_rectangle(document, rectangle, paragraphs.len())
+                .into_iter()
+                .collect(),
+            None => self.copied_tables(&selected),
+        };
+        if rectangle.is_some_and(|rectangle| rectangle.includes_trailing_break()) {
+            paragraphs.push(ClipParagraph::default());
+        }
         Some(RichClip {
             paragraphs,
             fields,

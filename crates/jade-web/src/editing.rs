@@ -994,25 +994,34 @@ impl EditableDocument {
     pub fn selected_text(&self) -> Option<String> {
         let range = self.selection.filter(|range| !range.is_collapsed())?;
         let (start, end) = range.normalized();
+        let document = self.word_document();
+        let rectangle = document.table_cell_rectangle(range);
+        let selected = match &rectangle {
+            Some(rectangle) => rectangle.paragraphs(document).collect(),
+            None => jade_office_model::word::clipboard::clipboard_paragraphs(
+                document,
+                start.paragraph,
+                end.paragraph,
+            ),
+        };
         let mut parts = Vec::new();
-        for paragraph in jade_office_model::word::clipboard::clipboard_paragraphs(
-            self.word_document(),
-            start.paragraph,
-            end.paragraph,
-        ) {
+        for paragraph in selected {
             let text = self.caret_text(paragraph)?;
-            let from = if paragraph == start.paragraph {
+            let from = if rectangle.is_none() && paragraph == start.paragraph {
                 start.offset
             } else {
                 0
             };
-            let to = if paragraph == end.paragraph {
+            let to = if rectangle.is_none() && paragraph == end.paragraph {
                 end.offset
             } else {
                 text.len()
             };
             // Inline objects contribute no text to the external clipboard.
             parts.push(text.get(from..to)?.replace('\u{fffc}', ""));
+        }
+        if rectangle.is_some_and(|rectangle| rectangle.includes_trailing_break()) {
+            parts.push(String::new());
         }
         Some(parts.join("\n"))
     }
