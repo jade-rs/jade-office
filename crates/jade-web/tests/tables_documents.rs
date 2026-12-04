@@ -2222,6 +2222,67 @@ fn cutting_a_tracked_table_keeps_the_grid_and_records_the_removed_text() {
 }
 
 #[test]
+fn one_cell_table_selection_cuts_the_grid_and_round_trips() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut source = with_table(1, 1);
+    fill(&mut source, 0, &[&["contents"]]);
+    let original = source.export_docx().unwrap();
+    let cell = cell_paragraph(&source, 0, 0, 0);
+
+    source.select((cell, 0), (cell, "contents".len())).unwrap();
+    let text = source.copy_rich().unwrap();
+    assert!(text.tables.is_empty());
+    source.cut_selection(!text.tables.is_empty()).unwrap();
+    assert_eq!(source.word_document().table_dimensions(0), Some((1, 1)));
+    assert_eq!(cell_texts(&source, 0), [[""]]);
+    source.undo().unwrap();
+    assert_eq!(source.export_docx().unwrap(), original);
+
+    source.place_caret(cell, 0);
+    source.select_table_part(TablePart::Table).unwrap();
+    let table = source.copy_rich().unwrap();
+    assert_eq!(table.tables.len(), 1);
+    source.cut_selection(!table.tables.is_empty()).unwrap();
+    assert!(source.word_document().table_dimensions(0).is_none());
+    source.undo().unwrap();
+    assert_eq!(source.export_docx().unwrap(), original);
+    source.redo().unwrap();
+    assert!(source.word_document().table_dimensions(0).is_none());
+
+    let mut target = blank();
+    target.place_caret(0, 0);
+    target.paste_rich(&table).unwrap();
+    let reopened = open_bytes(&target.export_docx().unwrap());
+    assert_eq!(reopened.word_document().table_dimensions(0), Some((1, 1)));
+    assert_eq!(cell_texts(&reopened, 0), [["contents"]]);
+}
+
+#[test]
+fn one_cell_table_selection_copies_an_empty_grid() {
+    use jade_web::word::clipboard::WordClipboard;
+
+    let mut source = with_table(1, 1);
+    assert!(source.copy_rich().is_none());
+    source.select_table_part(TablePart::Table).unwrap();
+    assert!(source.selected_text().is_some());
+    let cell = cell_paragraph(&source, 0, 0, 0);
+    source.place_caret(cell, 0);
+    assert!(source.copy_rich().is_none());
+    source.select_table_part(TablePart::Table).unwrap();
+    let table = source.copy_rich().expect("explicitly selected empty table");
+    assert_eq!(table.tables.len(), 1);
+    source.cut_selection(!table.tables.is_empty()).unwrap();
+    assert!(source.word_document().table_dimensions(0).is_none());
+
+    let mut target = blank();
+    target.place_caret(0, 0);
+    target.paste_rich(&table).unwrap();
+    assert_eq!(target.word_document().table_dimensions(0), Some((1, 1)));
+    assert_eq!(cell_texts(&target, 0), [[""]]);
+}
+
+#[test]
 fn cutting_a_row_moves_its_nested_table_without_removing_the_outer_grid() {
     use jade_web::word::clipboard::WordClipboard;
 

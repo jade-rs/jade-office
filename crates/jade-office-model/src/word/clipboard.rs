@@ -1353,9 +1353,11 @@ pub fn clipboard_paragraphs(document: &WordDocument, first: usize, last: usize) 
 pub trait WordClipboard: WordSession {
     /// The selection's text with its formatting; `None` for a caret.
     fn copy_rich(&self) -> Option<RichClip> {
-        let range = self
-            .selection_range()
-            .filter(|range| !range.is_collapsed())?;
+        let range = self.selection_range()?;
+        let rectangle = self.selected_body_cells();
+        if range.is_collapsed() && rectangle.is_none() {
+            return None;
+        }
         // The selection counts what the page draws — note numbers, fields
         // as they show — and the paragraph's text does not.
         let document = self.word_document();
@@ -1374,7 +1376,6 @@ pub trait WordClipboard: WordSession {
         let mut rubies: Vec<ClipRuby> = Vec::new();
         let mut paragraphs = Vec::new();
         let rendered_fields = document.rendered_field_lengths();
-        let rectangle = document.table_cell_rectangle(range);
         let selected = match &rectangle {
             Some(rectangle) => rectangle.paragraphs(document).collect(),
             None => clipboard_paragraphs(document, start.paragraph, end.paragraph),
@@ -1789,6 +1790,14 @@ pub trait WordClipboard: WordSession {
                 })
                 .into_iter()
                 .collect(),
+            None if self
+                .cell_id_for_paragraph(rendered_start.paragraph)
+                .is_some_and(|cell| {
+                    self.cell_id_for_paragraph(rendered_end.paragraph) == Some(cell)
+                }) =>
+            {
+                Vec::new()
+            }
             None => self.copied_tables(&selected),
         };
         if rectangle.is_some_and(|rectangle| rectangle.includes_trailing_break()) {
