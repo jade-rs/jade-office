@@ -1608,7 +1608,7 @@ impl EditableDocument {
             },
             true,
         )?;
-        self.set_caret(start.paragraph, start.offset + text.len());
+        self.renderer.set_selection_range(self.selection);
         Ok(())
     }
 
@@ -1742,6 +1742,11 @@ impl EditableDocument {
     ) -> Result<(), String> {
         self.typing_run = None;
         let paragraphs = self.paragraph_count();
+        let replaces_paragraphs = matches!(
+            &command,
+            HeadlessCommand::ReplaceRange { start_paragraph, end_paragraph, .. }
+                if start_paragraph != end_paragraph
+        );
         // A heading a header's STYLEREF shows is shown on pages the pass may
         // not draw again: as it was, and as it is after the edit.
         let shown_before = self.renderer.first_page_showing_style_ref_of(paragraph);
@@ -1764,8 +1769,24 @@ impl EditableDocument {
             Ok::<(), String>(())
         })?;
         self.dirty = true;
+        let paragraph = if replaces_paragraphs {
+            // A diagonal cell selection can start before either of its
+            // supplied endpoints. The replacement leaves its caret there.
+            self.caret()
+                .map_or(paragraph, |(caret, _)| paragraph.min(caret))
+        } else {
+            paragraph
+        };
         if let Some(from) = &mut self.deferred_repaint {
             *from = (*from).min(paragraph);
+            return Ok(());
+        }
+        if replaces_paragraphs {
+            // Even if the first cell keeps its height, other selected cells
+            // can change the pages after it.
+            self.repaint_through(paragraph, None, usize::MAX)?;
+            let shown_after = self.renderer.first_page_showing_style_ref_of(paragraph);
+            self.defer_settle(shown_before.into_iter().chain(shown_after).min());
             return Ok(());
         }
         // Most edits leave their paragraph's place and height alone, and then
