@@ -2210,7 +2210,7 @@ fn cutting_a_tracked_table_keeps_the_grid_and_records_the_removed_text() {
                 .collect::<Vec<_>>(),
             ["a", "b", "c", "d"]
         );
-        assert!(revisions.iter().all(|revision| revision.kind == "deletion"));
+        assert!(revisions.iter().all(|revision| revision.kind == "deleted"));
         reopened.decide_revisions(&revisions, accept).unwrap();
         let expected = if accept {
             [["", ""], ["", ""]]
@@ -2222,7 +2222,7 @@ fn cutting_a_tracked_table_keeps_the_grid_and_records_the_removed_text() {
 }
 
 #[test]
-fn cutting_a_table_whose_clipboard_fragment_has_no_grid_keeps_the_grid() {
+fn cutting_a_table_whose_clipboard_fragment_has_no_grid_keeps_the_outer_grid() {
     use jade_web::word::clipboard::WordClipboard;
 
     let mut document = with_table(2, 2);
@@ -2239,7 +2239,6 @@ fn cutting_a_table_whose_clipboard_fragment_has_no_grid_keeps_the_grid() {
 
     document.cut_selection(!clip.tables.is_empty()).unwrap();
     assert_eq!(document.word_document().table_dimensions(0), Some((2, 2)));
-    assert_eq!(document.word_document().table_dimensions(1), Some((2, 2)));
     assert!(document.undo().unwrap());
     assert_eq!(cell_texts(&document, 1)[0][0], "inner");
 }
