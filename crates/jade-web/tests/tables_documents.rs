@@ -1960,3 +1960,39 @@ fn later_cell_paragraphs_keep_their_individual_formats() {
     target.undo().unwrap();
     assert!(target.word_document().table_by_order(0).is_none());
 }
+
+#[test]
+fn typing_over_a_diagonal_cell_selection_leaves_the_caret_in_its_first_cell() {
+    let mut document = with_table(3, 3);
+    fill(
+        &mut document,
+        0,
+        &[
+            &["a1", "b1", "c1"],
+            &["a2", "b2", "c2"],
+            &["a3", "b3", "c3"],
+        ],
+    );
+    let first = cell_paragraph(&document, 0, 0, 0);
+    let top_right = cell_paragraph(&document, 0, 0, 1);
+    let bottom_left = cell_paragraph(&document, 0, 1, 0);
+    document.select((top_right, 1), (bottom_left, 1)).unwrap();
+    document.insert_text("X").unwrap();
+
+    let expected = [["X", "", "c1"], ["", "", "c2"], ["a3", "b3", "c3"]];
+    assert_eq!(cell_texts(&document, 0), expected);
+    assert_eq!(document.caret(), Some((first, 1)));
+    assert!(document.caret_rect().is_some());
+
+    let saved = document.export_docx().unwrap();
+    let reopened = open_bytes(&saved);
+    assert_eq!(cell_texts(&reopened, 0), expected);
+    document.insert_text("Y").unwrap();
+    assert_eq!(cell_texts(&document, 0)[0], ["XY", "", "c1"]);
+    assert!(document.undo().unwrap());
+    assert_eq!(cell_texts(&document, 0), expected);
+    assert!(document.undo().unwrap());
+    assert_eq!(cell_texts(&document, 0)[0], ["a1", "b1", "c1"]);
+    assert!(document.redo().unwrap());
+    assert_eq!(document.caret(), Some((first, 1)));
+}
