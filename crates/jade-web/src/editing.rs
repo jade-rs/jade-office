@@ -1503,6 +1503,12 @@ impl EditableDocument {
             },
             true,
         )?;
+        // Forward Delete can advance past the text it marks as deleted.
+        let caret = if backwards {
+            caret
+        } else {
+            self.caret().unwrap_or(caret)
+        };
         self.set_caret(caret.0, caret.1);
         Ok(())
     }

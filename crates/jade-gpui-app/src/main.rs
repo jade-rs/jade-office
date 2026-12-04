@@ -2013,7 +2013,13 @@ impl DocumentView {
             "delete" => {
                 let page = self.caret_page_1idx();
                 let result = self.document.delete_text(paragraph, offset, false, 1, page);
-                self.after_edit(result, (paragraph, offset), cx);
+                let caret = self
+                    .document
+                    .selection_range()
+                    .map_or((paragraph, offset), |range| {
+                        (range.focus.paragraph, range.focus.offset)
+                    });
+                self.after_edit(result, caret, cx);
             }
             // ⇧Enter: a line break (`w:br`) inside the paragraph, as in Word.
             // The break is one character of the paragraph's text; the lines
