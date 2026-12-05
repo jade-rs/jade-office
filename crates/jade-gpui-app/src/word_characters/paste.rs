@@ -90,13 +90,13 @@ pub(super) fn confirm(
     dialog: PasteSpecial,
     cx: &mut Context<DocumentView>,
 ) {
-    let mode = dialog
+    let format = dialog
         .formats
         .get(dialog.chosen)
-        .map(|format| format.mode())
-        .unwrap_or(PasteMode::TextOnly);
-    if let Some(clip) = dialog.contents.into_clip(mode) {
-        paste_clip(view, &clip, mode, cx);
+        .copied()
+        .unwrap_or(PasteFormat::UnformattedText);
+    if let Some(clip) = dialog.contents.into_format(format) {
+        paste_clip(view, &clip, format.mode(), cx);
     }
 }
 

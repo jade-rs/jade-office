@@ -111,7 +111,7 @@ use gpui::{
     Pixels, RenderImage, ScrollHandle, SharedString, UTF16Selection, Window,
 };
 use jade_docx_native_render::{CaretAffinity, CaretRect, FontFace, NativeDocument, ObjectHit};
-use jade_office_model::word::clipboard::{PasteMode, WordClipboard};
+use jade_office_model::word::clipboard::WordClipboard;
 use jade_office_model::word::page::WordPage;
 use jade_office_model::word::picture::{ObjectTarget, PlacedObject, WordPicture, Wrap};
 use jade_office_model::word::review::WordReview;
@@ -3888,19 +3888,12 @@ impl DocumentView {
             return;
         };
         let mode = word_views::paste::default_mode(self, contents.is_internal());
-        let text = match contents {
-            word_clipboard::Contents::Internal(clip) => {
+        let text = match contents.into_paste(mode) {
+            Some(word_clipboard::Paste::Rich(clip)) => {
                 return word_characters::paste_clip(self, &clip, mode, cx);
             }
-            word_clipboard::Contents::External { text, html } => {
-                if mode != PasteMode::TextOnly || text.is_none() {
-                    if let Some(clip) = html.as_deref().and_then(word_clipboard::import_html) {
-                        return word_characters::paste_clip(self, &clip, mode, cx);
-                    }
-                }
-                let Some(text) = text else { return };
-                text
-            }
+            Some(word_clipboard::Paste::Text(text)) => text,
+            None => return,
         };
         // Newlines become paragraph breaks, which is what they were when the
         // text was copied out of a document.
