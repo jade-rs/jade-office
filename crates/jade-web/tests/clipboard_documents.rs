@@ -4,7 +4,7 @@
 
 mod common;
 use common::{contract, typed};
-use jade_web::editing::{CharacterFormat, WordFormatting};
+use jade_web::editing::{CharacterFormat, WordFormatting, WordSession};
 use jade_web::word::clipboard::WordClipboard;
 
 #[test]
@@ -327,4 +327,141 @@ fn a_paste_keeps_the_paragraphs_numbering_and_indents() {
     document.undo().unwrap();
     assert_eq!(document.paragraph_count(), count);
     assert_ne!(format(&document, landing), copied[0]);
+}
+
+#[test]
+fn clipboard_html_import_pastes_table_cells_and_column_spans() {
+    use jade_web::word::clipboard::{PasteMode, RichClip};
+    use jade_web::word::new::{blank_document, Blank};
+
+    let html = concat!(
+        "<html><body><table class='MsoTableGrid'>",
+        "<tr><td colspan='2'><p><b>Quarter</b></p></td></tr>",
+        "<tr><td width='100'><p>Q1</p></td><td style='width:110pt'><p>120</p></td></tr>",
+        "<tr><td><p><br></p></td><td><p>130</p></td></tr>",
+        "</table></body></html>"
+    );
+    let clip = RichClip::from_html(html);
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    let original = target.export_docx().unwrap();
+    target.place_caret(0, 0);
+    target.paste_as(&clip, PasteMode::KeepSource).unwrap();
+    let pasted = target.export_docx().unwrap();
+    let reopened = common::open_bytes(&pasted);
+    let table = reopened
+        .word_document()
+        .table_by_order(0)
+        .expect("formatted HTML paste should keep the table");
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.columns.len(), 2);
+    assert_eq!(table.rows[0].cells[0].span, Some(2));
+    assert_eq!(table.columns[0].width, Some(75.0));
+    assert_eq!(table.columns[1].width, Some(110.0));
+    let contents = |row: usize, cell: usize| -> String {
+        table.rows[row].cells[cell]
+            .blocks
+            .iter()
+            .filter_map(|block| block.as_paragraph())
+            .flat_map(|paragraph| &paragraph.runs)
+            .map(|run| run.text.as_str())
+            .collect()
+    };
+    assert_eq!(contents(0, 0), "Quarter");
+    assert_eq!(contents(1, 0), "Q1");
+    assert_eq!(contents(1, 1), "120");
+    assert_eq!(contents(2, 0), "");
+    assert_eq!(contents(2, 1), "130");
+    target.undo().unwrap();
+    assert_eq!(target.export_docx().unwrap(), original);
+    target.redo().unwrap();
+    assert_eq!(target.export_docx().unwrap(), pasted);
+}
+
+#[test]
+fn clipboard_html_export_round_trips_table_structure() {
+    use jade_office_model::word::table::{TablePart, WordTables};
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let mut source = common::open_bytes(&blank_document(Blank::Japanese));
+    source.place_caret(0, 0);
+    let cell = source.insert_table(2, 2).unwrap();
+    source.place_caret(cell.0, cell.1);
+    source.insert_text("before copy").unwrap();
+    source.place_caret(cell.0, 0);
+    source.select_table_part(TablePart::Table).unwrap();
+    let copied = source.copy_rich().unwrap();
+    assert_eq!(copied.tables.len(), 1);
+    let html = copied.to_html();
+    assert!(html.contains("<table"), "{html}");
+    let restored = RichClip::from_html(&html);
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&restored).unwrap();
+    assert_eq!(target.word_document().table_dimensions(0), Some((2, 2)));
+}
+
+#[test]
+fn clipboard_html_round_trips_vertical_merges_and_cell_paragraphs() {
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let html = concat!(
+        "<table><colgroup><col style='width:80pt'><col style='width:90pt'></colgroup>",
+        "<tr><td rowspan='2' style='background-color:#08c'><p>Name</p><p>Detail</p></td>",
+        "<td><p>First</p></td></tr><tr><td>Second</td></tr></table>"
+    );
+    let imported = RichClip::from_html(html);
+    let exported = imported.to_html();
+    assert!(exported.contains("rowspan=\"2\""));
+    assert_eq!(exported.matches("<td").count(), 3);
+    let round_tripped = RichClip::from_html(&exported);
+
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&round_tripped).unwrap();
+    let reopened = common::open_bytes(&target.export_docx().unwrap());
+    let table = reopened.word_document().table_by_order(0).unwrap();
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.columns[0].width, Some(80.0));
+    assert_eq!(table.columns[1].width, Some(90.0));
+    let origin = &table.rows[0].cells[0];
+    assert_eq!(origin.vertical_merge.as_deref(), Some("restart"));
+    assert_eq!(
+        origin.style.get("background-color").map(String::as_str),
+        Some("#0088CC")
+    );
+    let paragraphs: Vec<String> = origin
+        .blocks
+        .iter()
+        .filter_map(|block| block.as_paragraph())
+        .map(|paragraph| paragraph.runs.iter().map(|run| run.text.as_str()).collect())
+        .collect();
+    assert_eq!(paragraphs, ["Name", "Detail"]);
+    assert_eq!(
+        table.rows[1].cells[0].vertical_merge.as_deref(),
+        Some("continue")
+    );
+    assert_eq!(
+        table.rows[1].cells[1].blocks[0]
+            .as_paragraph()
+            .unwrap()
+            .runs[0]
+            .text,
+        "Second"
+    );
+}
+
+#[test]
+fn clipboard_html_accepts_implicit_cell_and_row_ends() {
+    use jade_web::word::clipboard::RichClip;
+
+    let clip = RichClip::from_html("<table><tr><th>Header<td>Body<tr><td>Plain<td>Last</table>");
+    assert_eq!(clip.tables.len(), 1);
+    assert_eq!(clip.tables[0].columns, 2);
+    assert_eq!(clip.tables[0].cells, 4);
+    assert_eq!(clip.plain_text(), "Header\nBody\nPlain\nLast");
+    assert_eq!(clip.paragraphs[0].runs[0].style.bold, Some(true));
+    assert_ne!(clip.paragraphs[1].runs[0].style.bold, Some(true));
+    assert_ne!(clip.paragraphs[2].runs[0].style.bold, Some(true));
 }
