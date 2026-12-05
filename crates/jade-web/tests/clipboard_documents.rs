@@ -465,3 +465,99 @@ fn clipboard_html_accepts_implicit_cell_and_row_ends() {
     assert_ne!(clip.paragraphs[1].runs[0].style.bold, Some(true));
     assert_ne!(clip.paragraphs[2].runs[0].style.bold, Some(true));
 }
+
+#[test]
+fn clipboard_html_round_trips_a_table_nested_between_cell_paragraphs() {
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let html = concat!(
+        "<p>Before</p><table><tr><td><p>First</p>",
+        "<table><thead><tr><td style='background-color:#def;width:48pt'><p>Inner</p></td>",
+        "<td><p>Right</p></td></tr></thead></table>",
+        "<p>Last</p></td></tr></table><p>After</p>"
+    );
+    let clip = RichClip::from_html(html);
+    let exported = clip.to_html();
+    assert_eq!(exported.matches("<table").count(), 2, "{exported}");
+    assert!(exported.contains("<thead>"), "{exported}");
+    let reparsed = RichClip::from_html(&exported);
+
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&reparsed).unwrap();
+    let reopened = common::open_bytes(&target.export_docx().unwrap());
+    assert_eq!(reopened.word_document().table_dimensions(0), Some((1, 1)));
+    assert_eq!(reopened.word_document().table_dimensions(1), Some((1, 2)));
+    let outer = reopened.word_document().table_by_order(0).unwrap();
+    let blocks = &outer.rows[0].cells[0].blocks;
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0].as_paragraph().unwrap().runs[0].text, "First");
+    let inner = reopened.word_document().table_by_order(1).unwrap();
+    assert!(inner.rows[0].is_header);
+    assert_eq!(inner.columns[0].width, Some(48.0));
+    assert_eq!(
+        inner.rows[0].cells[0].blocks[0]
+            .as_paragraph()
+            .unwrap()
+            .runs[0]
+            .text,
+        "Inner"
+    );
+    assert_eq!(
+        inner.rows[0].cells[0]
+            .style
+            .get("background-color")
+            .map(String::as_str),
+        Some("#DDEEFF")
+    );
+    assert_eq!(blocks[2].as_paragraph().unwrap().runs[0].text, "Last");
+    assert_eq!(reopened.paragraph_text(0).as_deref(), Some("Before"));
+    assert_eq!(
+        reopened
+            .paragraph_text(reopened.paragraph_count() - 1)
+            .as_deref(),
+        Some("After")
+    );
+}
+
+#[test]
+fn clipboard_html_adds_the_word_cell_paragraph_after_a_trailing_nested_table() {
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let html = concat!(
+        "<table><tr><td><table>",
+        "<tr><td rowspan='2' colspan='2'>Merged</td><td>A</td></tr>",
+        "<tr><td>B</td></tr>",
+        "</table></td></tr></table>"
+    );
+    let exported = RichClip::from_html(html).to_html();
+    assert!(
+        exported.contains("colspan=\"2\" rowspan=\"2\""),
+        "{exported}"
+    );
+    let reparsed = RichClip::from_html(&exported);
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&reparsed).unwrap();
+    let reopened = common::open_bytes(&target.export_docx().unwrap());
+    let outer = reopened.word_document().table_by_order(0).unwrap();
+    let inner = reopened.word_document().table_by_order(1).unwrap();
+    let blocks = &outer.rows[0].cells[0].blocks;
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[1].as_paragraph().unwrap().runs.is_empty());
+    assert_eq!(inner.rows[0].cells[0].span, Some(2));
+    assert_eq!(
+        inner.rows[1].cells[0].vertical_merge.as_deref(),
+        Some("continue")
+    );
+    assert_eq!(
+        inner.rows[1].cells[1].blocks[0]
+            .as_paragraph()
+            .unwrap()
+            .runs[0]
+            .text,
+        "B"
+    );
+}

@@ -416,7 +416,8 @@ fn alignment(value: &str) -> Option<String> {
 struct Builder {
     paragraphs: Vec<ClipParagraph>,
     tables: Vec<ClipTable>,
-    table: Option<table::Import>,
+    open_tables: Vec<table::Import>,
+    ignored_table_depth: usize,
     current: ClipParagraph,
     /// White space is pending before the next text, collapsed to one, in
     /// the style of the text it was in.
@@ -505,11 +506,16 @@ impl Builder {
     }
 
     fn end_table_cell(&mut self) {
-        let Some(start) = self.table.as_ref().and_then(table::Import::cell_start) else {
+        let Some(table) = self.open_tables.last() else {
             return;
         };
-        self.break_paragraph(self.paragraphs.len() == start);
-        if let Some(table) = self.table.as_mut() {
+        let Some(start) = table.cell_start() else {
+            return;
+        };
+        let end = self.paragraphs.len();
+        // Word expects a paragraph after a nested table at the end of a cell.
+        self.break_paragraph(end == start || table.cell_ends_with_table(start..end));
+        if let Some(table) = self.open_tables.last_mut() {
             table.end_cell(self.paragraphs.len());
         }
     }
@@ -517,33 +523,49 @@ impl Builder {
     fn end_table(&mut self) {
         self.end_table_cell();
         self.break_paragraph(false);
-        if let Some(table) = self
-            .table
-            .take()
-            .and_then(|table| table.finish(&mut self.paragraphs))
-        {
-            self.tables.push(table);
+        let Some(table) = self.open_tables.pop() else {
+            return;
+        };
+        let nested = !self.open_tables.is_empty();
+        let Some(table::Imported { mut clip, layout }) = table.finish(&mut self.paragraphs, nested)
+        else {
+            return;
+        };
+        if let Some(parent) = self.open_tables.last_mut() {
+            if let Some(layout) = layout {
+                parent.add_child(clip.first..clip.first + clip.cells, layout);
+            }
+        } else {
+            clip.nested_grid =
+                layout.and_then(jade_docx_editor::word_document::NestedTableClipboard::from_layout);
+            self.tables.push(clip);
         }
+    }
+
+    fn in_table(&self) -> bool {
+        !self.open_tables.is_empty() && self.ignored_table_depth == 0
     }
 
     /// Returns whether the current cell tag was handled as a grid cell.
     fn table_tag(&mut self, name: &str, tag: &str, closing: bool) -> bool {
+        const MAX_NESTING: usize = 64;
         if name == "table" {
             if closing {
-                if self.table.as_ref().is_some_and(table::Import::is_outer) {
+                if self.ignored_table_depth > 0 {
+                    self.ignored_table_depth -= 1;
+                } else if !self.open_tables.is_empty() {
                     self.end_table();
-                } else if let Some(table) = self.table.as_mut() {
-                    table.end_nested();
                 }
-            } else if let Some(table) = self.table.as_mut() {
-                table.start_nested();
+            } else if self.open_tables.len() == MAX_NESTING {
+                self.ignored_table_depth += 1;
             } else {
                 self.break_paragraph(false);
-                self.table = Some(table::Import::new(self.paragraphs.len()));
+                self.open_tables
+                    .push(table::Import::new(self.paragraphs.len()));
             }
             return false;
         }
-        if !self.table.as_ref().is_some_and(table::Import::is_outer) {
+        if !self.in_table() {
             return false;
         }
         match name {
@@ -553,7 +575,7 @@ impl Builder {
             }
             _ => {}
         }
-        let Some(table) = self.table.as_mut() else {
+        let Some(table) = self.open_tables.last_mut() else {
             return false;
         };
         match (name, closing) {
@@ -568,7 +590,7 @@ impl Builder {
     }
 
     fn finish(mut self) -> RichClip {
-        if self.table.is_some() {
+        while !self.open_tables.is_empty() {
             self.end_table();
         }
         self.break_paragraph(false);
@@ -855,9 +877,7 @@ impl RichClip {
                 builder.preformatted += 1;
             }
             // A row or cell can end implicitly when its sibling opens.
-            if grid_cell
-                || (name == "tr" && builder.table.as_ref().is_some_and(table::Import::is_outer))
-            {
+            if grid_cell || (name == "tr" && builder.in_table()) {
                 let table_start = stack
                     .iter()
                     .rposition(|frame| frame.tag == "table")
