@@ -1239,6 +1239,7 @@ impl RichClip {
         if mode == PasteMode::KeepSource {
             return self.clone();
         }
+        let text_only = mode == PasteMode::TextOnly;
         let paragraphs = self
             .paragraphs
             .iter()
@@ -1279,25 +1280,33 @@ impl RichClip {
         RichClip {
             paragraphs,
             // テキストのみ保持 takes a field's result as text.
-            fields: if mode == PasteMode::TextOnly {
+            fields: if text_only {
                 Vec::new()
             } else {
                 self.fields.clone()
             },
-            links: if mode == PasteMode::TextOnly {
+            links: if text_only {
                 Vec::new()
             } else {
                 self.links.clone()
             },
-            rubies: if mode == PasteMode::TextOnly {
+            rubies: if text_only {
                 Vec::new()
             } else {
                 self.rubies.clone()
             },
             notes: self.notes.clone(),
-            pictures: self.pictures.clone(),
-            drawings: self.drawings.clone(),
-            tables: if mode == PasteMode::TextOnly {
+            pictures: if text_only {
+                Vec::new()
+            } else {
+                self.pictures.clone()
+            },
+            drawings: if text_only {
+                Vec::new()
+            } else {
+                self.drawings.clone()
+            },
+            tables: if text_only {
                 Vec::new()
             } else {
                 self.tables.clone()
@@ -1879,7 +1888,16 @@ pub trait WordClipboard: WordSession {
         let inherited = self
             .run_style_at((start.paragraph, start.offset.saturating_sub(1)))
             .unwrap_or_default();
-        self.paste_rich(&clip.for_mode(mode, &inherited))
+        let converted = clip.for_mode(mode, &inherited);
+        if mode == PasteMode::TextOnly
+            && (!clip.pictures.is_empty() || !clip.drawings.is_empty())
+            && converted.paragraphs.len() <= 1
+            && converted.is_blank()
+        {
+            // A graphics-only copy contributes no text to replace a selection.
+            return Ok((range.focus.paragraph, range.focus.offset));
+        }
+        self.paste_rich(&converted)
     }
 
     /// Pastes `clip` in place of the selection, or at the caret, as one undo

@@ -613,7 +613,7 @@ fn clipboard_html_export_links_can_cross_run_boundaries() {
 
 #[test]
 fn clipboard_html_round_trips_an_inline_picture_in_a_merged_row() {
-    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::clipboard::{PasteMode, RichClip};
     use jade_web::word::new::{blank_document, Blank};
 
     let source = concat!(
@@ -661,11 +661,22 @@ fn clipboard_html_round_trips_an_inline_picture_in_a_merged_row() {
         .find(|name| name.starts_with("word/media/"))
         .unwrap();
     assert_eq!(package.part(media).unwrap(), picture.bytes);
+
+    let mut text_only = common::open_bytes(&blank_document(Blank::Japanese));
+    text_only.place_caret(0, 0);
+    text_only.paste_as(&reparsed, PasteMode::TextOnly).unwrap();
+    let word = text_only.word_document();
+    assert!(word.table_by_order(0).is_none());
+    let pasted: Vec<_> = (0..text_only.paragraph_count())
+        .map(|index| word.rendered_paragraph_text(index))
+        .collect();
+    assert!(pasted.iter().any(|text| text == "前  後"), "{pasted:?}");
+    assert!(pasted.iter().all(|text| !text.contains('\u{fffc}')));
 }
 
 #[test]
 fn clipboard_html_exports_a_picture_only_word_selection() {
-    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::clipboard::{PasteMode, RichClip};
     use jade_web::word::new::{blank_document, Blank};
     use jade_web::word::picture::WordPicture;
 
@@ -691,18 +702,42 @@ fn clipboard_html_exports_a_picture_only_word_selection() {
     source
         .select((0, 0), (0, 2 * '\u{fffc}'.len_utf8()))
         .unwrap();
+    let source_formats = source
+        .word_document()
+        .paragraph(0)
+        .unwrap()
+        .runs
+        .iter()
+        .filter_map(|run| run.image.as_ref()?.data_uri.as_deref())
+        .map(|uri| {
+            uri.strip_prefix("data:")
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
     let exported = source.copy_rich().unwrap().to_html();
     let clip = RichClip::from_html(&exported);
     assert_eq!(clip.paragraphs.len(), 1);
     assert_eq!(clip.pictures.len(), 2, "{exported}");
-    assert_eq!(clip.pictures[0].bytes, picture);
     assert_eq!(
-        (clip.pictures[0].width, clip.pictures[0].height),
-        (2.0, 1.0)
+        clip.pictures
+            .iter()
+            .map(|picture| picture.mime.as_str())
+            .collect::<Vec<_>>(),
+        source_formats
     );
-    assert_eq!(clip.pictures[1].bytes, second);
-    assert_eq!(
-        (clip.pictures[1].width, clip.pictures[1].height),
-        (1.0, 2.0)
-    );
+    let before = source.export_docx().unwrap();
+    source.paste_as(&clip, PasteMode::TextOnly).unwrap();
+    assert!(source.export_docx().unwrap() == before);
+    for restored in clip.pictures {
+        let (bytes, size) = match restored.mime.as_str() {
+            "image/png" => (&picture, (2.0, 1.0)),
+            "image/jpeg" => (&second, (1.0, 2.0)),
+            mime => panic!("unexpected picture type {mime}"),
+        };
+        assert_eq!(&restored.bytes, bytes);
+        assert_eq!((restored.width, restored.height), size);
+    }
 }
