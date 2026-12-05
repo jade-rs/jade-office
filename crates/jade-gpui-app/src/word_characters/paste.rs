@@ -6,13 +6,14 @@ use gpui::{div, prelude::*, px, AnyElement, ClickEvent, Context};
 use jade_office_model::word::clipboard::{PasteFormat, PasteMode, RichClip, WordClipboard};
 
 use super::{caption, check, list_row, Dialog};
-use crate::{i18n, theme, DocumentView, RICH_CLIP};
+use crate::{i18n, theme, word_clipboard, DocumentView};
 
 /// The dialog: the clipboard's formats and the one chosen.
 pub struct PasteSpecial {
     pub formats: Vec<PasteFormat>,
     pub chosen: usize,
-    pub clip: RichClip,
+    contents: word_clipboard::Contents,
+    preview: String,
 }
 
 pub fn mode_label(mode: PasteMode) -> &'static str {
@@ -33,26 +34,15 @@ fn format_label(format: PasteFormat) -> &'static str {
     })
 }
 
-/// What the clipboard holds: this app's last copy when its text is still
-/// there, otherwise the text alone. `None` for an empty clipboard.
-fn clipboard(cx: &mut Context<DocumentView>) -> Option<(RichClip, bool)> {
-    let text = cx.read_from_clipboard().and_then(|item| item.text())?;
-    let kept = RICH_CLIP.with(|kept| kept.borrow().clone());
-    Some(match kept.filter(|clip| clip.matches(&text)) {
-        Some(clip) => (clip, true),
-        None => (RichClip::from_text(&text), false),
-    })
-}
-
 /// Pastes the clipboard in `mode`, as one undo step.
 pub fn paste_with(view: &mut DocumentView, mode: PasteMode, cx: &mut Context<DocumentView>) {
-    let Some((clip, _)) = clipboard(cx) else {
+    let Some(clip) = word_clipboard::read(cx).and_then(|contents| contents.into_clip(mode)) else {
         return;
     };
     paste_clip(view, &clip, mode, cx);
 }
 
-fn paste_clip(
+pub(crate) fn paste_clip(
     view: &mut DocumentView,
     clip: &RichClip,
     mode: PasteMode,
@@ -62,7 +52,12 @@ fn paste_clip(
         view.document
             .place_caret(view.insert_at.0, view.insert_at.1);
     }
-    match WordClipboard::paste_as(&mut view.document, clip, mode) {
+    let result = if mode == PasteMode::KeepSource {
+        WordClipboard::paste_rich(&mut view.document, clip)
+    } else {
+        WordClipboard::paste_as(&mut view.document, clip, mode)
+    };
+    match result {
         Ok(caret) => {
             view.selection_anchor = None;
             view.insert_at = caret;
@@ -77,13 +72,14 @@ fn paste_clip(
 
 /// 形式を選択して貼り付け (⌃⌘V).
 pub fn open(view: &mut DocumentView, cx: &mut Context<DocumentView>) {
-    let Some((clip, rich)) = clipboard(cx) else {
+    let Some(contents) = word_clipboard::read(cx) else {
         return;
     };
     view.characters.open(Dialog::PasteSpecial(PasteSpecial {
-        formats: PasteFormat::available(rich),
+        formats: contents.formats(),
         chosen: 0,
-        clip,
+        preview: contents.preview().chars().take(120).collect(),
+        contents,
     }));
     cx.notify();
 }
@@ -99,7 +95,9 @@ pub(super) fn confirm(
         .get(dialog.chosen)
         .map(|format| format.mode())
         .unwrap_or(PasteMode::TextOnly);
-    paste_clip(view, &dialog.clip, mode, cx);
+    if let Some(clip) = dialog.contents.into_clip(mode) {
+        paste_clip(view, &clip, mode, cx);
+    }
 }
 
 pub(super) fn body(view: &mut DocumentView, cx: &mut Context<DocumentView>) -> AnyElement {
@@ -107,7 +105,6 @@ pub(super) fn body(view: &mut DocumentView, cx: &mut Context<DocumentView>) -> A
         return div().into_any_element();
     };
     let chosen = dialog.chosen;
-    let preview: String = dialog.clip.plain_text().chars().take(120).collect();
     let rows = dialog
         .formats
         .iter()
@@ -139,7 +136,7 @@ pub(super) fn body(view: &mut DocumentView, cx: &mut Context<DocumentView>) -> A
                 .border_color(theme::border())
                 .bg(theme::canvas())
                 .text_color(theme::text_dim())
-                .child(preview),
+                .child(dialog.preview.clone()),
         )
         .child(
             div()

@@ -34,6 +34,7 @@ use jade_office_model::word::typography::WordTypography;
 use crate::{i18n, theme, DocumentView};
 
 pub use insert::{local_now, open_date_time, open_symbols, renderer_clock};
+pub(crate) use paste::paste_clip;
 pub use paste::{open as open_paste_special, paste_with};
 pub use ribbon::{font_color_menu, font_controls, font_family_menu, insert_group, paste_options};
 
