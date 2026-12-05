@@ -134,13 +134,13 @@ fn css_color(value: &str) -> Option<String> {
 }
 
 /// A CSS length as points: `12pt`, `16px`, `1.5em` of `base`.
-fn css_points(value: &str, base: f32, points_per_pixel: f32) -> Option<f32> {
+fn css_points(value: &str, base: f32) -> Option<f32> {
     let value = value.trim().to_ascii_lowercase();
     let number = |suffix: &str| value.strip_suffix(suffix)?.trim().parse::<f32>().ok();
     let points = if let Some(points) = number("pt") {
         points
     } else if let Some(pixels) = number("px") {
-        pixels * points_per_pixel
+        pixels * 0.75
     } else if let Some(ems) = number("em").or_else(|| number("rem")) {
         ems * base
     } else if let Some(percent) = number("%") {
@@ -175,51 +175,6 @@ fn css_family(value: &str) -> Option<String> {
     ];
     (!first.is_empty() && !generic.contains(&first.to_ascii_lowercase().as_str()))
         .then(|| first.to_string())
-}
-
-fn css_font(value: &str, style: &mut HeadlessRunStyle, base: f32, points_per_pixel: f32) {
-    let mut remaining = value;
-    let mut italic = false;
-    let mut bold = false;
-    while let Some((word, rest)) = remaining.split_once(char::is_whitespace) {
-        remaining = rest.trim_start();
-        let (size, line_height) = word
-            .split_once('/')
-            .map_or((word, None), |(size, line_height)| {
-                (size, Some(line_height))
-            });
-        if let Some(points) = css_points(size, base, points_per_pixel) {
-            let separated_height = if line_height == Some("") {
-                Some(remaining)
-            } else {
-                remaining.strip_prefix('/')
-            };
-            if let Some(line_height) = separated_height {
-                remaining = line_height
-                    .trim_start()
-                    .split_once(char::is_whitespace)
-                    .map_or("", |(_, family)| family.trim_start());
-            }
-            if !remaining.is_empty() {
-                style.font_size = Some(points);
-                style.font_family = css_family(remaining);
-                style.italic = Some(italic);
-                style.bold = Some(bold);
-            }
-            return;
-        }
-        match word.to_ascii_lowercase().as_str() {
-            "italic" | "oblique" => italic = true,
-            "bold" | "bolder" => bold = true,
-            "normal" | "small-caps" | "lighter" => {}
-            weight => {
-                let Ok(weight @ 1..=1000) = weight.parse::<u32>() else {
-                    return;
-                };
-                bold = weight >= 600;
-            }
-        }
-    }
 }
 
 /// `name="value"`, `name='value'` or `name=value` in a start tag.
@@ -369,7 +324,7 @@ fn decode_entities(text: &str) -> Cow<'_, str> {
 }
 
 /// What an element and its `style` attribute set, over what it inherits.
-fn frame_for(tag_name: &str, tag: &str, parent: &Frame, points_per_pixel: f32) -> Frame {
+fn frame_for(tag_name: &str, tag: &str, parent: &Frame) -> Frame {
     let mut frame = Frame {
         tag: tag_name.to_string(),
         style: parent.style.clone(),
@@ -458,9 +413,8 @@ fn frame_for(tag_name: &str, tag: &str, parent: &Frame, points_per_pixel: f32) -
                     "baseline" => style.baseline = None,
                     _ => {}
                 },
-                "font" => css_font(value, style, base, points_per_pixel),
                 "font-size" => {
-                    if let Some(points) = css_points(&lower, base, points_per_pixel) {
+                    if let Some(points) = css_points(&lower, base) {
                         style.font_size = Some(points);
                     }
                 }
@@ -1031,16 +985,6 @@ impl RichClip {
     /// read when the markup marks one, as Windows' and Office's HTML
     /// clipboard formats do.
     pub fn from_html(html: &str) -> RichClip {
-        Self::read_html(html, 0.75)
-    }
-
-    /// HTML generated from an attributed string by AppKit for clipboard conversion.
-    /// The Cocoa HTML Writer expresses its font sizes in points with a px suffix.
-    pub fn from_cocoa_html(html: &str) -> RichClip {
-        Self::read_html(html, 1.0)
-    }
-
-    fn read_html(html: &str, points_per_pixel: f32) -> RichClip {
         let html = match (
             html.find("<!--StartFragment-->"),
             html.find("<!--EndFragment-->"),
@@ -1197,7 +1141,7 @@ impl RichClip {
                 }
             }
             let parent = stack.last().expect("base frame");
-            let mut frame = frame_for(&name, tag, parent, points_per_pixel);
+            let mut frame = frame_for(&name, tag, parent);
             frame.paragraphs_at_open = builder.paragraphs.len();
             stack.push(frame);
         }
@@ -1208,19 +1152,6 @@ impl RichClip {
 #[cfg(test)]
 mod export_tests {
     use super::*;
-
-    #[test]
-    fn clipboard_font_shorthand_uses_the_dimensions_of_its_source() {
-        let html = "<p style=\"font: italic 700 16px /1.3 'Times New Roman'\">本文</p>";
-        let css = RichClip::from_html(html);
-        let cocoa = RichClip::from_cocoa_html(html);
-        let a = &css.paragraphs[0].runs[0].style;
-        let b = &cocoa.paragraphs[0].runs[0].style;
-        assert_eq!(a.font_size, Some(12.0));
-        assert_eq!(b.font_size, Some(16.0));
-        assert_eq!(a.font_family.as_deref(), Some("Times New Roman"));
-        assert_eq!((a.bold, a.italic), (Some(true), Some(true)));
-    }
 
     #[test]
     fn clipboard_html_accepts_document_and_imported_color_forms() {

@@ -1341,6 +1341,25 @@ impl RichClip {
             drawings: Vec::new(),
         }
     }
+
+    /// Reads a formatted clipboard fragment using the Word RTF file reader.
+    pub fn from_rtf(bytes: &[u8]) -> Result<RichClip, String> {
+        let document = jade_docx_convert::rtf::read_rtf(bytes)?;
+        let html = jade_docx_convert::html::write_html(&document);
+        let mut clip = Self::from_html(&html);
+        // The HTML writer expresses document defaults in the stylesheet.
+        // Clipboard fragments carry their own font so they can be pasted elsewhere.
+        if let Some(font) = document.default_font {
+            for run in clip
+                .paragraphs
+                .iter_mut()
+                .flat_map(|paragraph| &mut paragraph.runs)
+            {
+                run.style.font_family.get_or_insert_with(|| font.clone());
+            }
+        }
+        Ok(clip)
+    }
 }
 
 /// The selected paragraphs in one story. Footnote/text-box surfaces are

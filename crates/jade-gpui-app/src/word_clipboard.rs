@@ -57,7 +57,7 @@ pub(crate) struct External {
     text: Option<String>,
     html: Option<String>,
     #[cfg(target_os = "macos")]
-    rtf: Option<mac::Rtf>,
+    rtf: Option<Box<mac::Rtf>>,
 }
 
 impl External {
@@ -83,10 +83,10 @@ impl External {
         self.html.as_deref().and_then(import_html)
     }
 
-    fn rtf_clip(&self) -> Option<RichClip> {
+    fn take_rtf_clip(&mut self) -> Option<RichClip> {
         #[cfg(target_os = "macos")]
         {
-            self.rtf.as_ref()?.clip()
+            (*self.rtf.take()?).into_clip()
         }
         #[cfg(not(target_os = "macos"))]
         None
@@ -101,7 +101,7 @@ impl External {
                 .map(Paste::Text)
                 .or_else(|| self.html_clip().map(Paste::Rich));
         }
-        if let Some(clip) = self.html_clip().or_else(|| self.rtf_clip()) {
+        if let Some(clip) = self.html_clip().or_else(|| self.take_rtf_clip()) {
             return Some(Paste::Rich(clip));
         }
         self.text
@@ -150,9 +150,9 @@ impl Contents {
     pub(crate) fn into_format(self, format: PasteFormat) -> Option<RichClip> {
         match self {
             Self::Internal(clip) => Some(clip),
-            Self::External(external) => match format {
+            Self::External(mut external) => match format {
                 PasteFormat::Html => external.html_clip(),
-                PasteFormat::FormattedText => external.rtf_clip(),
+                PasteFormat::FormattedText => external.take_rtf_clip(),
                 PasteFormat::UnformattedText | PasteFormat::UnicodeText => {
                     Self::External(external).into_clip(PasteMode::TextOnly)
                 }
@@ -223,18 +223,12 @@ mod mac {
     use std::cell::OnceCell;
 
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, ProtocolObject};
-    use objc2::AnyThread;
+    use objc2::runtime::ProtocolObject;
     use objc2_app_kit::{
-        NSAttributedStringAppKitDocumentFormats, NSAttributedStringDocumentFormats,
-        NSCharacterEncodingDocumentAttribute, NSDocumentTypeDocumentAttribute,
-        NSExcludedElementsDocumentAttribute, NSHTMLTextDocumentType, NSPasteboard,
-        NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeRTF, NSPasteboardTypeString,
+        NSPasteboard, NSPasteboardItem, NSPasteboardTypeHTML, NSPasteboardTypeRTF,
+        NSPasteboardTypeString,
     };
-    use objc2_foundation::{
-        NSArray, NSAttributedString, NSData, NSDictionary, NSNumber, NSRange, NSString,
-        NSUTF8StringEncoding,
-    };
+    use objc2_foundation::{NSArray, NSData, NSString};
 
     use super::{External, RichClip};
 
@@ -242,60 +236,28 @@ mod mac {
 
     pub(super) struct Rtf {
         data: Retained<NSData>,
-        document: OnceCell<Option<Retained<NSAttributedString>>>,
+        clip: OnceCell<Option<RichClip>>,
     }
 
     impl Rtf {
-        fn document(&self) -> Option<&NSAttributedString> {
-            self.document
-                .get_or_init(|| {
-                    // AppKit reads RTF data and would populate the document attributes
-                    // dictionary only if an output pointer was provided.
-                    unsafe {
-                        NSAttributedString::initWithRTF_documentAttributes(
-                            NSAttributedString::alloc(),
-                            &self.data,
-                            None,
-                        )
-                    }
-                })
-                .as_deref()
+        fn decode(data: &NSData) -> Option<RichClip> {
+            let clip = RichClip::from_rtf(&data.to_vec()).ok()?;
+            (!clip.paragraphs.is_empty()).then_some(clip)
         }
 
         pub(super) fn plain_text(&self) -> Option<String> {
-            let text = self.document()?.string().to_string();
+            let clip = self
+                .clip
+                .get_or_init(|| Self::decode(&self.data))
+                .as_ref()?;
+            let text = clip.plain_text();
             (!text.is_empty()).then_some(text)
         }
 
-        pub(super) fn clip(&self) -> Option<RichClip> {
-            let document = self.document()?;
-            // Excluding the style sheet has AppKit write the declarations inline.
-            let excluded = NSArray::from_retained_slice(
-                &["HEAD", "STYLE", "FONT", "XML"].map(NSString::from_str),
-            );
-            let encoding = NSNumber::new_usize(NSUTF8StringEncoding);
-            // The document type is an NSString, the encoding an NSNumber and
-            // the excluded elements an NSArray of NSStrings.
-            let data = unsafe {
-                let values: [&AnyObject; 3] = [NSHTMLTextDocumentType, &encoding, &excluded];
-                let options = NSDictionary::from_slices(
-                    &[
-                        NSDocumentTypeDocumentAttribute,
-                        NSCharacterEncodingDocumentAttribute,
-                        NSExcludedElementsDocumentAttribute,
-                    ],
-                    &values,
-                );
-                document
-                    .dataFromRange_documentAttributes_error(
-                        NSRange::new(0, document.length()),
-                        &options,
-                    )
-                    .ok()?
-            };
-            let html = String::from_utf8(data.to_vec()).ok()?;
-            let clip = RichClip::from_cocoa_html(&html);
-            (!clip.paragraphs.is_empty()).then_some(clip)
+        pub(super) fn into_clip(self) -> Option<RichClip> {
+            self.clip
+                .into_inner()
+                .unwrap_or_else(|| Self::decode(&self.data))
         }
     }
 
@@ -343,9 +305,11 @@ mod mac {
             .then(|| item.dataForType(rtf_type))
             .flatten()
             .filter(|data| (1..=MAX_RTF_BYTES).contains(&data.length()))
-            .map(|data| Rtf {
-                data,
-                document: OnceCell::new(),
+            .map(|data| {
+                Box::new(Rtf {
+                    data,
+                    clip: OnceCell::new(),
+                })
             });
         (text.is_some() || html.is_some() || rtf.is_some()).then_some(External { text, html, rtf })
     }
@@ -370,7 +334,16 @@ mod mac {
         let board = NSPasteboard::pasteboardWithUniqueName();
         let item = NSPasteboardItem::new();
         let rtf = NSData::with_bytes(
-            br"{\rtf1\ansi\deff0{\fonttbl{\f0 Times New Roman;}{\f1 Helvetica;}}{\colortbl;\red0\green85\blue153;}\fs26 Before\par\trowd\trgaph108\cellx2400\cellx4800\intbl\qc\f1\fs32\cf1\b A\b0\cf0\cell\intbl\ql\f0\fs20 B\cell\row\pard\par \u26085?\u26412?}",
+            concat!(
+                r"{\rtf1\ansi\deff0{\fonttbl{\f0 Times New Roman;}{\f1 Helvetica;}}",
+                r"{\colortbl;\red0\green85\blue153;}\fs26 Before\par",
+                r"\trowd\trgaph108\cellx2400\cellx4800\intbl\qc\f1\fs32\cf1\b A\b0\cf0\cell",
+                r"\intbl\ql\f0\fs20 B{\pict\pngblip\picw1\pich1\picwgoal240\pichgoal240 ",
+                "89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c02",
+                "0000000b4944415478da6364f80f00010501012718e3660000000049454e44ae426082",
+                r"}\cell\row\pard\par \u26085?\u26412?}"
+            )
+            .as_bytes(),
         );
         // AppKit supplies the immutable pasteboard type constant.
         assert!(item.setData_forType(&rtf, unsafe { NSPasteboardTypeRTF }));
@@ -396,6 +369,15 @@ mod mac {
                 .as_deref(),
             Some("Times New Roman")
         );
+        assert_eq!(clip.pictures.len(), 1);
+        let picture = &clip.pictures[0];
+        assert_eq!((picture.paragraph, picture.offset), (table.first + 1, 1));
+        assert_eq!(
+            (picture.mime.as_str(), picture.width, picture.height),
+            ("image/png", 16.0, 16.0)
+        );
+        assert_eq!(picture.bytes.len(), 68);
+        assert!(picture.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(clip.plain_text().ends_with("日本"));
     }
 
