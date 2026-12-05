@@ -36,6 +36,7 @@ mod tooltip;
 mod word_accessibility;
 mod word_alignment_tab;
 mod word_characters;
+mod word_clipboard;
 mod word_compare;
 mod word_compat;
 mod word_controls;
@@ -105,12 +106,12 @@ fn yes_no(value: bool) -> &'static str {
 
 use gpui::{
     actions, canvas, div, img, point, prelude::*, px, size, AnyElement, App, Application, Bounds,
-    ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, RenderImage, ScrollHandle, SharedString, UTF16Selection, Window,
+    Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, RenderImage, ScrollHandle, SharedString, UTF16Selection, Window,
 };
 use jade_docx_native_render::{CaretAffinity, CaretRect, FontFace, NativeDocument, ObjectHit};
-use jade_office_model::word::clipboard::{RichClip, WordClipboard};
+use jade_office_model::word::clipboard::{PasteMode, WordClipboard};
 use jade_office_model::word::page::WordPage;
 use jade_office_model::word::picture::{ObjectTarget, PlacedObject, WordPicture, Wrap};
 use jade_office_model::word::review::WordReview;
@@ -884,12 +885,6 @@ fn page_image(document: &NativeDocument, page_index: usize) -> Option<Arc<Render
     let (bgra, width, height) = document.page_pixels(page_index)?;
     let buffer = image::ImageBuffer::from_raw(width as u32, height as u32, bgra)?;
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
-}
-
-thread_local! {
-    /// The last copy's formatting, for a paste in any document view that
-    /// finds the copy's text still on the clipboard.
-    static RICH_CLIP: RefCell<Option<RichClip>> = const { RefCell::new(None) };
 }
 
 /// A picture or shape a click found, as the shared commands address it.
@@ -3842,7 +3837,6 @@ impl DocumentView {
     }
 
     fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
-        word_views::paste::note_copy(self);
         if word_views::select::copy(self, cx) {
             return false;
         }
@@ -3855,8 +3849,8 @@ impl DocumentView {
         }) else {
             return false;
         };
-        RICH_CLIP.with(|kept| *kept.borrow_mut() = clip);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        word_clipboard::write(cx, text, clip);
+        word_views::paste::note_copy(self);
         copied_grid
     }
 
@@ -3890,19 +3884,24 @@ impl DocumentView {
         if self.paste_picture(cx) {
             return;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(contents) = word_clipboard::read(cx) else {
             return;
         };
-        // Copied here, and still what the clipboard holds: with its formatting.
-        let clip = RICH_CLIP.with(|kept| kept.borrow().clone());
-        // 貼り付けの既定 (Word のオプション → 編集).
-        let rich = clip.as_ref().is_some_and(|clip| clip.matches(&text));
-        if word_views::paste::default_paste(self, rich, cx) {
-            return;
-        }
-        if let Some(clip) = clip.filter(|clip| clip.matches(&text)) {
-            return self.paste_rich(&clip, cx);
-        }
+        let mode = word_views::paste::default_mode(self, contents.is_internal());
+        let text = match contents {
+            word_clipboard::Contents::Internal(clip) => {
+                return word_characters::paste_clip(self, &clip, mode, cx);
+            }
+            word_clipboard::Contents::External { text, html } => {
+                if mode != PasteMode::TextOnly || text.is_none() {
+                    if let Some(clip) = html.as_deref().and_then(word_clipboard::import_html) {
+                        return word_characters::paste_clip(self, &clip, mode, cx);
+                    }
+                }
+                let Some(text) = text else { return };
+                text
+            }
+        };
         // Newlines become paragraph breaks, which is what they were when the
         // text was copied out of a document.
         let mut lines = text.split('\n');
@@ -3950,24 +3949,6 @@ impl DocumentView {
             .place_caret(self.insert_at.0, self.insert_at.1);
         self.rebuild_after_edit();
         cx.notify();
-    }
-
-    /// A paste that keeps the formatting, as one undo step.
-    fn paste_rich(&mut self, clip: &RichClip, cx: &mut Context<Self>) {
-        if self.document.selection().is_none() {
-            self.document
-                .place_caret(self.insert_at.0, self.insert_at.1);
-        }
-        match WordClipboard::paste_rich(&mut self.document, clip) {
-            Ok(caret) => {
-                self.selection_anchor = None;
-                self.insert_at = caret;
-                self.caret = self.document.place_caret(caret.0, caret.1);
-                self.rebuild_after_edit();
-                cx.notify();
-            }
-            Err(error) => eprintln!("paste failed: {error}"),
-        }
     }
 
     /// 挿入 → 画像: asks for a picture and puts it in at the caret.

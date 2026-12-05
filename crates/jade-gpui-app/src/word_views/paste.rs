@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 
-use gpui::Context;
 use jade_office_model::word::clipboard::PasteMode;
 
 use super::settings;
@@ -74,30 +73,60 @@ pub fn note_copy(view: &DocumentView) {
     COPIED_FROM.with(|from| *from.borrow_mut() = Some(view.path.to_string()));
 }
 
-/// ⌘V, when the setting for where the clipboard came from asks for
-/// something other than what a plain paste does. `rich` says whether the
-/// clipboard holds this app's own copy. `true` when it pasted.
-pub fn default_paste(view: &mut DocumentView, rich: bool, cx: &mut Context<DocumentView>) -> bool {
-    let source = if !rich {
+/// The setting for where the clipboard's contents came from.
+pub fn default_mode(view: &DocumentView, internal: bool) -> PasteMode {
+    let source = if !internal {
         Source::OtherProgram
     } else if COPIED_FROM.with(|from| from.borrow().as_deref() == Some(view.path.as_ref())) {
         Source::SameDocument
     } else {
         Source::OtherDocument
     };
-    let mode = mode(source);
-    // Text from elsewhere has no formatting of its own to keep: as it is,
-    // it already takes the formatting where it goes.
-    if mode == PasteMode::KeepSource || !rich {
-        return false;
-    }
-    crate::word_characters::paste_with(view, mode, cx);
-    true
+    mode(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::word_clipboard;
+    use gpui::ClipboardItem;
+    use jade_office_model::word::WordSession;
+
+    #[gpui::test]
+    fn native_word_paste_uses_external_html_and_respects_text_only(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::word_views::tests::open_contract(cx);
+        view.update(cx, |view, cx| {
+            let html = "<table><tr><td colspan='2'>見出し</td></tr><tr><td>左</td><td>右</td></tr></table>";
+            let text = "外部のテキスト";
+            let item = || {
+                ClipboardItem::new_string_with_json_metadata(
+                    text.into(),
+                    std::collections::BTreeMap::from([("text/html", html)]),
+                )
+            };
+            let rich = word_clipboard::import_html(html).unwrap();
+            word_clipboard::write(cx, text.into(), Some(rich));
+            assert!(word_clipboard::read(cx).unwrap().is_internal());
+            cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+            assert!(!word_clipboard::read(cx).unwrap().is_internal());
+
+            set_mode(Source::OtherProgram, PasteMode::TextOnly);
+            view.insert_at = (0, 0);
+            view.document.place_caret(0, 0);
+            cx.write_to_clipboard(item());
+            view.paste(cx);
+            assert!(view.document.paragraph_text(0).unwrap().starts_with(text));
+
+            set_mode(Source::OtherProgram, PasteMode::KeepSource);
+            view.insert_at = (0, 0);
+            view.document.place_caret(0, 0);
+            cx.write_to_clipboard(item());
+            view.paste(cx);
+            let table = view.document.word_document().table_by_order(0).unwrap();
+            assert_eq!(table.rows[0].cells[0].span, Some(2));
+            assert_eq!(table.rows[1].cells.len(), 2);
+        });
+    }
 
     /// Set to keep the text only within the document, a copy pasted back
     /// loses its bold.
