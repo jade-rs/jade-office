@@ -14,9 +14,12 @@
 //! decoded; ordinary HTML whitespace collapses while Unicode space separators
 //! retain their original characters.
 
+use std::borrow::Cow;
+use std::rc::Rc;
+
 use jade_docx_headless_api::HeadlessRunStyle;
 
-use super::clipboard::{ClipParagraph, ClipRun, ClipTable, RichClip};
+use super::clipboard::{ClipLink, ClipParagraph, ClipRun, ClipTable, RichClip};
 
 mod table;
 
@@ -54,9 +57,31 @@ struct Frame {
     style: HeadlessRunStyle,
     alignment: Option<String>,
     preserve_whitespace: bool,
+    link: Option<Rc<Anchor>>,
     /// Paragraphs already emitted when this element opened. An empty paragraph
     /// element still counts, but a wrapper around emitted paragraphs does not.
     paragraphs_at_open: usize,
+}
+
+struct Anchor {
+    address: String,
+    tooltip: Option<String>,
+}
+
+fn link_address(value: &str) -> Option<&str> {
+    let value = value.trim();
+    if value.chars().any(char::is_control) {
+        return None;
+    }
+    if value.starts_with('#') && value.len() > 1 {
+        return Some(value);
+    }
+    let (scheme, rest) = value.split_once(':')?;
+    (["http", "https", "mailto"]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+        && !rest.is_empty())
+    .then_some(value)
 }
 
 /// A colour as CSS writes it (`#c00`, `#C00000`, `rgb(192, 0, 0)`, a few
@@ -197,7 +222,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
             }
         }
         if key.eq_ignore_ascii_case(name) {
-            return Some(decode_entities(value));
+            return Some(decode_entities(value).into_owned());
         }
     }
     None
@@ -237,16 +262,20 @@ fn tag_end(html: &str) -> Option<usize> {
 }
 
 /// `&amp;`, `&lt;`, `&#12354;`, `&#x3042;` and their kin as text.
-fn decode_entities(text: &str) -> String {
+fn decode_entities(text: &str) -> Cow<'_, str> {
+    if !text.contains('&') {
+        return Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let Some(end) = rest[1..]
-            .find(';')
+        let Some(end) = rest.as_bytes()[1..]
+            .iter()
+            .take(12)
+            .position(|&byte| byte == b';')
             .map(|end| end + 1)
-            .filter(|end| *end <= 12)
         else {
             out.push('&');
             rest = &rest[1..];
@@ -286,7 +315,7 @@ fn decode_entities(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    Cow::Owned(out)
 }
 
 /// What an element and its `style` attribute set, over what it inherits.
@@ -296,6 +325,16 @@ fn frame_for(tag_name: &str, tag: &str, parent: &Frame) -> Frame {
         style: parent.style.clone(),
         alignment: parent.alignment.clone(),
         preserve_whitespace: parent.preserve_whitespace,
+        link: if tag_name == "a" {
+            attribute(tag, "href").and_then(|address| {
+                Some(Rc::new(Anchor {
+                    address: link_address(&address)?.to_string(),
+                    tooltip: attribute(tag, "title"),
+                }))
+            })
+        } else {
+            parent.link.clone()
+        },
         paragraphs_at_open: 0,
     };
     let style = &mut frame.style;
@@ -413,15 +452,23 @@ fn alignment(value: &str) -> Option<String> {
 
 /// Builds the clip as the markup is read.
 #[derive(Default)]
+struct IncomingParagraph {
+    paragraph: ClipParagraph,
+    links: Vec<ClipLink>,
+}
+
+#[derive(Default)]
 struct Builder {
-    paragraphs: Vec<ClipParagraph>,
+    paragraphs: Vec<IncomingParagraph>,
     tables: Vec<ClipTable>,
     open_tables: Vec<table::Import>,
     ignored_table_depth: usize,
     current: ClipParagraph,
+    current_links: Vec<ClipLink>,
+    current_bytes: usize,
     /// White space is pending before the next text, collapsed to one, in
     /// the style of the text it was in.
-    space: Option<HeadlessRunStyle>,
+    space: Option<(HeadlessRunStyle, Option<Rc<Anchor>>)>,
     /// Inside `pre`: white space is kept.
     preformatted: usize,
     /// A lone unmarked BR is the placeholder used for an empty HTML block.
@@ -430,11 +477,31 @@ struct Builder {
 
 impl Builder {
     /// `text` in `style` at the end of the paragraph.
-    fn push(&mut self, text: &str, style: &HeadlessRunStyle) {
+    fn push(&mut self, text: &str, style: &HeadlessRunStyle, link: Option<&Anchor>) {
         if text.is_empty() {
             return;
         }
         self.placeholder_break = false;
+        if let Some(link) = link {
+            let offset = self.current_bytes;
+            match self.current_links.last_mut() {
+                Some(previous)
+                    if previous.offset + previous.len == offset
+                        && previous.address == link.address
+                        && previous.tooltip == link.tooltip =>
+                {
+                    previous.len += text.len();
+                }
+                _ => self.current_links.push(ClipLink {
+                    paragraph: 0,
+                    offset,
+                    len: text.len(),
+                    address: link.address.clone(),
+                    tooltip: link.tooltip.clone(),
+                }),
+            }
+        }
+        self.current_bytes += text.len();
         match self.current.runs.last_mut() {
             Some(run) if run.style == *style => run.text.push_str(text),
             _ => self.current.runs.push(ClipRun {
@@ -449,17 +516,17 @@ impl Builder {
             self.current.alignment = frame.alignment.clone();
         }
         if self.preformatted > 0 || frame.preserve_whitespace {
-            if let Some(style) = self.space.take() {
+            if let Some((style, link)) = self.space.take() {
                 if self
                     .current
                     .runs
                     .last()
                     .is_some_and(|run| !run.text.ends_with('\n'))
                 {
-                    self.push(" ", &style);
+                    self.push(" ", &style, link.as_deref());
                 }
             }
-            self.push(text, &frame.style);
+            self.push(text, &frame.style, frame.link.as_deref());
             return;
         }
         let mut collapsed = String::new();
@@ -469,12 +536,16 @@ impl Builder {
             if matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
                 if self.space.is_none() {
                     // The space keeps the style of the text it was in.
-                    self.push(&std::mem::take(&mut collapsed), &frame.style);
-                    self.space = Some(frame.style.clone());
+                    self.push(
+                        &std::mem::take(&mut collapsed),
+                        &frame.style,
+                        frame.link.as_deref(),
+                    );
+                    self.space = Some((frame.style.clone(), frame.link.clone()));
                 }
                 continue;
             }
-            if let Some(style) = self.space.take() {
+            if let Some((style, link)) = self.space.take() {
                 // None at a paragraph's start.
                 if self
                     .current
@@ -482,12 +553,12 @@ impl Builder {
                     .last()
                     .is_some_and(|run| !run.text.ends_with('\n'))
                 {
-                    self.push(" ", &style);
+                    self.push(" ", &style, link.as_deref());
                 }
             }
             collapsed.push(character);
         }
-        self.push(&collapsed, &frame.style);
+        self.push(&collapsed, &frame.style, frame.link.as_deref());
     }
 
     /// Ends a block, retaining explicit empty paragraphs and BR placeholders.
@@ -496,13 +567,18 @@ impl Builder {
         let placeholder = std::mem::take(&mut self.placeholder_break);
         if placeholder {
             self.current.runs.clear();
+            self.current_links.clear();
         }
+        self.current_bytes = 0;
         let forced = forced || placeholder;
         if self.current.runs.is_empty() && !forced {
             self.current = ClipParagraph::default();
             return;
         }
-        self.paragraphs.push(std::mem::take(&mut self.current));
+        self.paragraphs.push(IncomingParagraph {
+            paragraph: std::mem::take(&mut self.current),
+            links: std::mem::take(&mut self.current_links),
+        });
     }
 
     fn end_table_cell(&mut self) {
@@ -594,13 +670,25 @@ impl Builder {
             self.end_table();
         }
         self.break_paragraph(false);
+        let mut paragraphs = Vec::with_capacity(self.paragraphs.len());
+        let mut links = Vec::new();
+        for incoming in self.paragraphs {
+            let paragraph = paragraphs.len();
+            paragraphs.push(incoming.paragraph);
+            links.extend(
+                incoming
+                    .links
+                    .into_iter()
+                    .map(|link| ClipLink { paragraph, ..link }),
+            );
+        }
         RichClip {
-            paragraphs: self.paragraphs,
+            paragraphs,
             notes: Vec::new(),
             pictures: Vec::new(),
             tables: self.tables,
             fields: Vec::new(),
-            links: Vec::new(),
+            links,
             rubies: Vec::new(),
             drawings: Vec::new(),
         }
@@ -626,7 +714,68 @@ fn write_escaped(html: &mut String, value: &str, line_breaks: bool) {
     html.push_str(&value[start..]);
 }
 
-fn write_paragraph_html(paragraph: &ClipParagraph, html: &mut String) {
+fn write_run_html(run: &ClipRun, text: &str, html: &mut String) {
+    let style = &run.style;
+    let mut css = String::new();
+    if let Some(bold) = style.bold {
+        css.push_str(if bold {
+            "font-weight:700;"
+        } else {
+            "font-weight:400;"
+        });
+    }
+    if let Some(italic) = style.italic {
+        css.push_str(if italic {
+            "font-style:italic;"
+        } else {
+            "font-style:normal;"
+        });
+    }
+    let mut decorations = Vec::new();
+    if style.underline == Some(true) {
+        decorations.push("underline");
+    }
+    if style.strike == Some(true) {
+        decorations.push("line-through");
+    }
+    if !decorations.is_empty() {
+        css.push_str(&format!("text-decoration:{};", decorations.join(" ")));
+    } else if style.underline.is_some() || style.strike.is_some() {
+        css.push_str("text-decoration:none;");
+    }
+    match style.baseline.as_deref() {
+        Some("superscript") => css.push_str("vertical-align:super;"),
+        Some("subscript") => css.push_str("vertical-align:sub;"),
+        _ => {}
+    }
+    if let Some(size) = style
+        .font_size
+        .filter(|size| size.is_finite() && *size > 0.0)
+    {
+        css.push_str(&format!("font-size:{size}pt;"));
+    }
+    if let Some(family) = &style.font_family {
+        // Quote the CSS string before escaping the HTML attribute.
+        let family = family
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace(['\r', '\n', '\0'], " ");
+        css.push_str(&format!("font-family:'{family}';"));
+    }
+    if let Some(color) = &style.color {
+        let color = color.strip_prefix('#').unwrap_or(color);
+        if color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            css.push_str(&format!("color:#{color};"));
+        }
+    }
+    html.push_str("<span style=\"");
+    write_escaped(html, &css, false);
+    html.push_str("\">");
+    write_escaped(html, text, true);
+    html.push_str("</span>");
+}
+
+fn write_paragraph_html(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut String) {
     let alignment = match paragraph.alignment.as_deref() {
         Some("left" | "start") => "left",
         Some("right" | "end") => "right",
@@ -637,65 +786,12 @@ fn write_paragraph_html(paragraph: &ClipParagraph, html: &mut String) {
     html.push_str(&format!(
         "<p style=\"margin:0;white-space:pre-wrap;text-align:{alignment}\">"
     ));
-    for run in &paragraph.runs {
-        let style = &run.style;
-        let mut css = String::new();
-        if let Some(bold) = style.bold {
-            css.push_str(if bold {
-                "font-weight:700;"
-            } else {
-                "font-weight:400;"
-            });
+    if links.is_empty() {
+        for run in &paragraph.runs {
+            write_run_html(run, &run.text, html);
         }
-        if let Some(italic) = style.italic {
-            css.push_str(if italic {
-                "font-style:italic;"
-            } else {
-                "font-style:normal;"
-            });
-        }
-        let mut decorations = Vec::new();
-        if style.underline == Some(true) {
-            decorations.push("underline");
-        }
-        if style.strike == Some(true) {
-            decorations.push("line-through");
-        }
-        if !decorations.is_empty() {
-            css.push_str(&format!("text-decoration:{};", decorations.join(" ")));
-        } else if style.underline.is_some() || style.strike.is_some() {
-            css.push_str("text-decoration:none;");
-        }
-        match style.baseline.as_deref() {
-            Some("superscript") => css.push_str("vertical-align:super;"),
-            Some("subscript") => css.push_str("vertical-align:sub;"),
-            _ => {}
-        }
-        if let Some(size) = style
-            .font_size
-            .filter(|size| size.is_finite() && *size > 0.0)
-        {
-            css.push_str(&format!("font-size:{size}pt;"));
-        }
-        if let Some(family) = &style.font_family {
-            // Quote the CSS string before escaping the HTML attribute.
-            let family = family
-                .replace('\\', "\\\\")
-                .replace('\'', "\\'")
-                .replace(['\r', '\n', '\0'], " ");
-            css.push_str(&format!("font-family:'{family}';"));
-        }
-        if let Some(color) = &style.color {
-            let color = color.strip_prefix('#').unwrap_or(color);
-            if color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                css.push_str(&format!("color:#{color};"));
-            }
-        }
-        html.push_str("<span style=\"");
-        write_escaped(html, &css, false);
-        html.push_str("\">");
-        write_escaped(html, &run.text, true);
-        html.push_str("</span>");
+    } else {
+        write_linked_runs(paragraph, links, html);
     }
     if paragraph.runs.is_empty() {
         html.push_str("<br>");
@@ -703,11 +799,70 @@ fn write_paragraph_html(paragraph: &ClipParagraph, html: &mut String) {
     html.push_str("</p>");
 }
 
+fn write_linked_runs(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut String) {
+    let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
+    let mut boundaries = Vec::new();
+    let mut previous_end = 0;
+    for link in links {
+        let Some(address) = link_address(&link.address) else {
+            continue;
+        };
+        let Some(end) = link.offset.checked_add(link.len) else {
+            continue;
+        };
+        if link.offset < previous_end
+            || end == link.offset
+            || !text.is_char_boundary(link.offset)
+            || !text.is_char_boundary(end)
+        {
+            continue;
+        }
+        boundaries.push((link.offset, Some((address, link.tooltip.as_deref()))));
+        boundaries.push((end, None));
+        previous_end = end;
+    }
+    let mut boundaries = boundaries.into_iter().peekable();
+    let mut start = 0;
+    for run in &paragraph.runs {
+        let end = start + run.text.len();
+        let mut local = 0;
+        while let Some((offset, anchor)) = boundaries.next_if(|(offset, _)| *offset <= end) {
+            let at = offset - start;
+            if local < at {
+                write_run_html(run, &run.text[local..at], html);
+            }
+            if let Some((address, tooltip)) = anchor {
+                html.push_str("<a href=\"");
+                write_escaped(html, address, false);
+                html.push('"');
+                if let Some(tooltip) = tooltip {
+                    html.push_str(" title=\"");
+                    write_escaped(html, tooltip, false);
+                    html.push('"');
+                }
+                html.push('>');
+            } else {
+                html.push_str("</a>");
+            }
+            local = at;
+        }
+        if local < run.text.len() {
+            write_run_html(run, &run.text[local..], html);
+        }
+        start = end;
+    }
+}
+
 impl RichClip {
     /// HTML for other applications, alongside `plain_text()` on the clipboard.
-    /// Only text and formatting are emitted; copied text cannot become markup.
+    /// Text, formatting and supported link addresses are emitted with escaping.
     pub fn to_html(&self) -> String {
         let mut html = String::from("<html><body><!--StartFragment-->");
+        let write_paragraph = |index: usize, paragraph: &ClipParagraph, html: &mut String| {
+            let first = self.links.partition_point(|link| link.paragraph < index);
+            let count = self.links[first..].partition_point(|link| link.paragraph == index);
+            write_paragraph_html(paragraph, &self.links[first..first + count], html);
+        };
         let mut paragraphs = 0;
         for table in &self.tables {
             if table.first < paragraphs {
@@ -716,8 +871,8 @@ impl RichClip {
             let Some(before) = self.paragraphs.get(paragraphs..table.first) else {
                 break;
             };
-            for paragraph in before {
-                write_paragraph_html(paragraph, &mut html);
+            for (offset, paragraph) in before.iter().enumerate() {
+                write_paragraph(paragraphs + offset, paragraph, &mut html);
             }
             paragraphs = table.first;
             let Some(end) = table.first.checked_add(table.cells) else {
@@ -726,12 +881,14 @@ impl RichClip {
             let Some(cells) = self.paragraphs.get(paragraphs..end) else {
                 continue;
             };
-            if table::write_html(table, cells, &mut html, write_paragraph_html) {
+            if table::write_html(table, cells, &mut html, |offset, paragraph, html| {
+                write_paragraph(table.first + offset, paragraph, html);
+            }) {
                 paragraphs = end;
             }
         }
-        for paragraph in &self.paragraphs[paragraphs..] {
-            write_paragraph_html(paragraph, &mut html);
+        for (offset, paragraph) in self.paragraphs[paragraphs..].iter().enumerate() {
+            write_paragraph(paragraphs + offset, paragraph, &mut html);
         }
         html.push_str("<!--EndFragment--></body></html>");
         html
@@ -756,14 +913,14 @@ impl RichClip {
         while !rest.is_empty() {
             let Some(open) = rest.find('<') else {
                 if skipping.is_none() {
-                    let frame = stack.last().cloned().unwrap_or_default();
-                    builder.text(&decode_entities(rest), &frame);
+                    let frame = stack.last().expect("base frame");
+                    builder.text(&decode_entities(rest), frame);
                 }
                 break;
             };
             if open > 0 && skipping.is_none() {
-                let frame = stack.last().cloned().unwrap_or_default();
-                builder.text(&decode_entities(&rest[..open]), &frame);
+                let frame = stack.last().expect("base frame");
+                builder.text(&decode_entities(&rest[..open]), frame);
             }
             rest = &rest[open..];
             if let Some(comment) = rest.strip_prefix("<!--") {
@@ -811,9 +968,9 @@ impl RichClip {
                 // exported genuine breaks are marked to disambiguate that case.
                 let placeholder = builder.current.runs.is_empty()
                     && attribute(tag, "data-jade-line-break").as_deref() != Some("true");
-                let frame = stack.last().cloned().unwrap_or_default();
+                let frame = stack.last().expect("base frame");
                 builder.space = None;
-                builder.push("\n", &frame.style);
+                builder.push("\n", &frame.style, frame.link.as_deref());
                 builder.placeholder_break = placeholder;
                 continue;
             }
@@ -855,13 +1012,15 @@ impl RichClip {
                 && !builder.current.runs.is_empty()
             {
                 // Cells of a row read as one line, a tab between them.
-                let frame = stack.last().cloned().unwrap_or_default();
                 builder.space = None;
-                if let Some(run) = builder.current.runs.last_mut() {
-                    run.text.push('\t');
-                } else {
-                    builder.text("\t", &frame);
-                }
+                let style = builder
+                    .current
+                    .runs
+                    .last()
+                    .expect("nonempty cell")
+                    .style
+                    .clone();
+                builder.push("\t", &style, None);
             }
             let void = matches!(
                 name.as_str(),
@@ -892,8 +1051,8 @@ impl RichClip {
                     stack.truncate(table_start + 1 + sibling);
                 }
             }
-            let parent = stack.last().cloned().unwrap_or_default();
-            let mut frame = frame_for(&name, tag, &parent);
+            let parent = stack.last().expect("base frame");
+            let mut frame = frame_for(&name, tag, parent);
             frame.paragraphs_at_open = builder.paragraphs.len();
             stack.push(frame);
         }

@@ -561,3 +561,52 @@ fn clipboard_html_adds_the_word_cell_paragraph_after_a_trailing_nested_table() {
         "B"
     );
 }
+
+#[test]
+fn clipboard_html_import_keeps_a_link_after_table_cell_padding() {
+    use jade_web::editing::WordLinks;
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let html = concat!(
+        "<table><tr><td rowspan='2'>Left</td><td>Top</td></tr>",
+        "<tr><td><p>前 <a href='https://example.org/?a=1&amp;b=2' title='詳細'>",
+        "<strong>日本</strong> 語</a> 後</p></td></tr></table>"
+    );
+    let clip = RichClip::from_html(html);
+    let reparsed = RichClip::from_html(&clip.to_html());
+    assert_eq!(reparsed.links, clip.links);
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&reparsed).unwrap();
+    let reopened = common::open_bytes(&target.export_docx().unwrap());
+    let paragraph = (0..reopened.paragraph_count())
+        .find(|&index| reopened.paragraph_text(index).as_deref() == Some("前 日本 語 後"))
+        .unwrap();
+    let link = reopened
+        .hyperlink_at((paragraph, "前 ".len()))
+        .expect("linked text survives grid normalization and DOCX reopen");
+    assert_eq!((link.start, link.end), ("前 ".len(), "前 日本 語".len()));
+    assert_eq!(link.address, "https://example.org/?a=1&b=2");
+    assert_eq!(link.tooltip.as_deref(), Some("詳細"));
+}
+
+#[test]
+fn clipboard_html_export_links_can_cross_run_boundaries() {
+    use jade_web::word::clipboard::{ClipLink, RichClip};
+
+    let mut clip = RichClip::from_html("<p>前 <b>日本</b> 語 後</p>");
+    clip.links.push(ClipLink {
+        paragraph: 0,
+        offset: "前 ".len(),
+        len: "日本 語".len(),
+        address: "https://example.org/?a=1&b=2".into(),
+        tooltip: Some("詳細".into()),
+    });
+    let exported = clip.to_html();
+    assert!(exported.contains("href=\"https://example.org/?a=1&amp;b=2\""));
+    assert_eq!(exported.matches("<a ").count(), 1);
+    let reopened = RichClip::from_html(&exported);
+    assert_eq!(reopened.links, clip.links);
+    assert_eq!(reopened.plain_text(), clip.plain_text());
+}
