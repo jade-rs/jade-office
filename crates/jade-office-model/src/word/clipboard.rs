@@ -186,9 +186,10 @@ pub struct RichClipboardCopy {
 
 impl RichClipboardCopy {
     pub fn new(clip: RichClip, text: String, marker: String) -> Self {
-        let html =
-            clip.to_html()
-                .replacen("<p ", &format!("<p data-jade-clipboard=\"{marker}\" "), 1);
+        let mut html = clip.to_html();
+        if let Some(start) = html.find("<p ") {
+            html.insert_str(start + 3, &format!("data-jade-clipboard=\"{marker}\" "));
+        }
         Self {
             clip,
             marker,
@@ -976,7 +977,7 @@ fn join_cell_paragraphs(clip: &mut RichClip) {
 }
 
 /// The bytes of a `data:` URI's base64 payload, and its type.
-fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+pub(super) fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
     let rest = uri.strip_prefix("data:")?;
     let (header, payload) = rest.split_once(',')?;
     let mime = header.strip_suffix(";base64")?.to_string();
@@ -1238,6 +1239,7 @@ impl RichClip {
         if mode == PasteMode::KeepSource {
             return self.clone();
         }
+        let text_only = mode == PasteMode::TextOnly;
         let paragraphs = self
             .paragraphs
             .iter()
@@ -1278,25 +1280,33 @@ impl RichClip {
         RichClip {
             paragraphs,
             // テキストのみ保持 takes a field's result as text.
-            fields: if mode == PasteMode::TextOnly {
+            fields: if text_only {
                 Vec::new()
             } else {
                 self.fields.clone()
             },
-            links: if mode == PasteMode::TextOnly {
+            links: if text_only {
                 Vec::new()
             } else {
                 self.links.clone()
             },
-            rubies: if mode == PasteMode::TextOnly {
+            rubies: if text_only {
                 Vec::new()
             } else {
                 self.rubies.clone()
             },
             notes: self.notes.clone(),
-            pictures: self.pictures.clone(),
-            drawings: self.drawings.clone(),
-            tables: if mode == PasteMode::TextOnly {
+            pictures: if text_only {
+                Vec::new()
+            } else {
+                self.pictures.clone()
+            },
+            drawings: if text_only {
+                Vec::new()
+            } else {
+                self.drawings.clone()
+            },
+            tables: if text_only {
                 Vec::new()
             } else {
                 self.tables.clone()
@@ -1870,12 +1880,24 @@ pub trait WordClipboard: WordSession {
     /// Pastes `clip` the way `mode` says — 元の書式を保持, 書式を結合 or
     /// テキストのみ保持 — as one undo step. Returns where the caret goes.
     fn paste_as(&mut self, clip: &RichClip, mode: PasteMode) -> Result<Position, String> {
+        if mode == PasteMode::KeepSource {
+            return self.paste_rich(clip);
+        }
         let range = self.selection_range().ok_or("no caret")?;
         let (start, _) = range.normalized();
         let inherited = self
             .run_style_at((start.paragraph, start.offset.saturating_sub(1)))
             .unwrap_or_default();
-        self.paste_rich(&clip.for_mode(mode, &inherited))
+        let converted = clip.for_mode(mode, &inherited);
+        if mode == PasteMode::TextOnly
+            && (!clip.pictures.is_empty() || !clip.drawings.is_empty())
+            && converted.paragraphs.len() <= 1
+            && converted.is_blank()
+        {
+            // A graphics-only copy contributes no text to replace a selection.
+            return Ok((range.focus.paragraph, range.focus.offset));
+        }
+        self.paste_rich(&converted)
     }
 
     /// Pastes `clip` in place of the selection, or at the caret, as one undo

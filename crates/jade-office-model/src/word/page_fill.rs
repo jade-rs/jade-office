@@ -511,8 +511,14 @@ fn file_title(name: &str) -> String {
 }
 
 fn base64(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    write_base64(&mut out, bytes);
+    out
+}
+
+pub(super) fn write_base64(out: &mut String, bytes: &[u8]) {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    out.reserve(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let n = (u32::from(chunk[0]) << 16)
             | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
@@ -525,7 +531,6 @@ fn base64(bytes: &[u8]) -> String {
             }
         }
     }
-    out
 }
 
 /// 塗りつぶし効果 on a document.
