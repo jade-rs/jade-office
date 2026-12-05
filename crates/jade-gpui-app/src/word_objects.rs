@@ -614,6 +614,10 @@ impl DocumentView {
     /// ⌘V with a picture on the clipboard (a screenshot, an image copied in
     /// a browser): the picture goes in at the caret. Returns whether it did.
     pub(crate) fn paste_picture(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(all(target_os = "macos", not(test)))]
+        if crate::word_clipboard::has_native_plain_text() {
+            return false;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
