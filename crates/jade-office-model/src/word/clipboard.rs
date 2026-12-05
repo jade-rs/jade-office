@@ -1007,17 +1007,23 @@ impl RichClip {
     /// The text the system clipboard gets: paragraphs joined by newlines,
     /// which a plain paste turns back into paragraph breaks.
     pub fn plain_text(&self) -> String {
-        self.paragraphs
+        let capacity = self
+            .paragraphs
             .iter()
-            .map(|paragraph| {
-                paragraph
-                    .runs
-                    .iter()
-                    .map(|run| run.text.as_str())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .flat_map(|paragraph| &paragraph.runs)
+            .map(|run| run.text.len())
+            .sum::<usize>()
+            + self.paragraphs.len().saturating_sub(1);
+        let mut text = String::with_capacity(capacity);
+        for (index, paragraph) in self.paragraphs.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            for run in &paragraph.runs {
+                text.push_str(&run.text);
+            }
+        }
+        text
     }
 
     /// Whether `text` — what the system clipboard holds now — is this copy's,
@@ -2960,18 +2966,22 @@ mod tests {
             rubies: Vec::new(),
             drawings: Vec::new(),
             paragraphs: vec![
+                ClipParagraph::default(),
                 ClipParagraph {
                     runs: vec![run("Bold"), run(" plain")],
                     ..Default::default()
                 },
+                ClipParagraph::default(),
                 ClipParagraph {
-                    runs: vec![run("next")],
+                    runs: vec![run("次"), run("🗾")],
                     ..Default::default()
                 },
+                ClipParagraph::default(),
             ],
         };
-        assert_eq!(clip.plain_text(), "Bold plain\nnext");
-        assert!(clip.matches("Bold plain\r\nnext"));
+        assert_eq!(RichClip::default().plain_text(), "");
+        assert_eq!(clip.plain_text(), "\nBold plain\n\n次🗾\n");
+        assert!(clip.matches("\r\nBold plain\r\n\r\n次🗾\r\n"));
         assert!(!clip.matches("Bold plain"));
     }
 
