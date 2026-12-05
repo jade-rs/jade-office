@@ -43,7 +43,7 @@ fn property(tag: &str, name: &str) -> Option<String> {
     attribute(tag, "style")?
         .split(';')
         .filter_map(|entry| entry.split_once(':'))
-        .filter(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .rfind(|(key, _)| key.trim().eq_ignore_ascii_case(name))
         .map(|(_, value)| {
             value
                 .trim()
@@ -51,7 +51,6 @@ fn property(tag: &str, name: &str) -> Option<String> {
                 .trim()
                 .to_string()
         })
-        .last()
 }
 
 fn width(tag: &str) -> Option<f32> {
