@@ -4,7 +4,7 @@
 //! plain text.
 //!
 //! The markup is read the way a paste into Word reads it: block elements
-//! (`p`, `div`, headings, list items, table rows) end paragraphs; `br` inserts
+//! (`p`, `div`, headings, list items) end paragraphs; `br` inserts
 //! a line break inside the current paragraph;
 //! `b`/`strong`, `i`/`em`, `u`, `s`/`strike`/`del`, `sup` and `sub` and the
 //! inline `style` declarations Word and the browsers write (`font-weight`,
@@ -16,7 +16,9 @@
 
 use jade_docx_headless_api::HeadlessRunStyle;
 
-use super::clipboard::{ClipParagraph, ClipRun, RichClip};
+use super::clipboard::{ClipParagraph, ClipRun, ClipTable, RichClip};
+
+mod table;
 
 /// Elements whose start and end break the paragraph.
 const BLOCKS: [&str; 20] = [
@@ -413,6 +415,8 @@ fn alignment(value: &str) -> Option<String> {
 #[derive(Default)]
 struct Builder {
     paragraphs: Vec<ClipParagraph>,
+    tables: Vec<ClipTable>,
+    table: Option<table::Import>,
     current: ClipParagraph,
     /// White space is pending before the next text, collapsed to one, in
     /// the style of the text it was in.
@@ -500,13 +504,79 @@ impl Builder {
         self.paragraphs.push(std::mem::take(&mut self.current));
     }
 
+    fn end_table_cell(&mut self) {
+        let Some(start) = self.table.as_ref().and_then(table::Import::cell_start) else {
+            return;
+        };
+        self.break_paragraph(self.paragraphs.len() == start);
+        if let Some(table) = self.table.as_mut() {
+            table.end_cell(self.paragraphs.len());
+        }
+    }
+
+    fn end_table(&mut self) {
+        self.end_table_cell();
+        self.break_paragraph(false);
+        if let Some(table) = self
+            .table
+            .take()
+            .and_then(|table| table.finish(&mut self.paragraphs))
+        {
+            self.tables.push(table);
+        }
+    }
+
+    /// Returns whether the current cell tag was handled as a grid cell.
+    fn table_tag(&mut self, name: &str, tag: &str, closing: bool) -> bool {
+        if name == "table" {
+            if closing {
+                if self.table.as_ref().is_some_and(table::Import::is_outer) {
+                    self.end_table();
+                } else if let Some(table) = self.table.as_mut() {
+                    table.end_nested();
+                }
+            } else if let Some(table) = self.table.as_mut() {
+                table.start_nested();
+            } else {
+                self.break_paragraph(false);
+                self.table = Some(table::Import::new(self.paragraphs.len()));
+            }
+            return false;
+        }
+        if !self.table.as_ref().is_some_and(table::Import::is_outer) {
+            return false;
+        }
+        match name {
+            "td" | "th" | "tr" => {
+                self.end_table_cell();
+                self.break_paragraph(false);
+            }
+            _ => {}
+        }
+        let Some(table) = self.table.as_mut() else {
+            return false;
+        };
+        match (name, closing) {
+            ("tr", false) => table.start_row(),
+            ("tr", true) => table.end_row(),
+            ("td" | "th", false) => table.start_cell(tag, self.paragraphs.len()),
+            ("thead", _) => table.header(!closing),
+            ("col", false) => table.column(tag),
+            _ => {}
+        }
+        matches!(name, "td" | "th")
+    }
+
     fn finish(mut self) -> RichClip {
+        if self.table.is_some() {
+            self.end_table();
+        }
         self.break_paragraph(false);
         RichClip {
             paragraphs: self.paragraphs,
             notes: Vec::new(),
             pictures: Vec::new(),
-            tables: Vec::new(),
+            tables: self.tables,
             fields: Vec::new(),
             links: Vec::new(),
             rubies: Vec::new(),
@@ -515,94 +585,131 @@ impl Builder {
     }
 }
 
+fn write_escaped(html: &mut String, value: &str, line_breaks: bool) {
+    let mut start = 0;
+    for (index, byte) in value.bytes().enumerate() {
+        let escaped = match byte {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' => "&quot;",
+            b'\'' => "&#39;",
+            b'\n' if line_breaks => "<br data-jade-line-break=\"true\">",
+            _ => continue,
+        };
+        html.push_str(&value[start..index]);
+        html.push_str(escaped);
+        start = index + 1;
+    }
+    html.push_str(&value[start..]);
+}
+
+fn write_paragraph_html(paragraph: &ClipParagraph, html: &mut String) {
+    let alignment = match paragraph.alignment.as_deref() {
+        Some("left" | "start") => "left",
+        Some("right" | "end") => "right",
+        Some("center") => "center",
+        Some("both" | "distribute") => "justify",
+        _ => "left",
+    };
+    html.push_str(&format!(
+        "<p style=\"margin:0;white-space:pre-wrap;text-align:{alignment}\">"
+    ));
+    for run in &paragraph.runs {
+        let style = &run.style;
+        let mut css = String::new();
+        if let Some(bold) = style.bold {
+            css.push_str(if bold {
+                "font-weight:700;"
+            } else {
+                "font-weight:400;"
+            });
+        }
+        if let Some(italic) = style.italic {
+            css.push_str(if italic {
+                "font-style:italic;"
+            } else {
+                "font-style:normal;"
+            });
+        }
+        let mut decorations = Vec::new();
+        if style.underline == Some(true) {
+            decorations.push("underline");
+        }
+        if style.strike == Some(true) {
+            decorations.push("line-through");
+        }
+        if !decorations.is_empty() {
+            css.push_str(&format!("text-decoration:{};", decorations.join(" ")));
+        } else if style.underline.is_some() || style.strike.is_some() {
+            css.push_str("text-decoration:none;");
+        }
+        match style.baseline.as_deref() {
+            Some("superscript") => css.push_str("vertical-align:super;"),
+            Some("subscript") => css.push_str("vertical-align:sub;"),
+            _ => {}
+        }
+        if let Some(size) = style
+            .font_size
+            .filter(|size| size.is_finite() && *size > 0.0)
+        {
+            css.push_str(&format!("font-size:{size}pt;"));
+        }
+        if let Some(family) = &style.font_family {
+            // Quote the CSS string before escaping the HTML attribute.
+            let family = family
+                .replace('\\', "\\\\")
+                .replace('\'', "\\'")
+                .replace(['\r', '\n', '\0'], " ");
+            css.push_str(&format!("font-family:'{family}';"));
+        }
+        if let Some(color) = &style.color {
+            let color = color.strip_prefix('#').unwrap_or(color);
+            if color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                css.push_str(&format!("color:#{color};"));
+            }
+        }
+        html.push_str("<span style=\"");
+        write_escaped(html, &css, false);
+        html.push_str("\">");
+        write_escaped(html, &run.text, true);
+        html.push_str("</span>");
+    }
+    if paragraph.runs.is_empty() {
+        html.push_str("<br>");
+    }
+    html.push_str("</p>");
+}
+
 impl RichClip {
     /// HTML for other applications, alongside `plain_text()` on the clipboard.
     /// Only text and formatting are emitted; copied text cannot become markup.
     pub fn to_html(&self) -> String {
-        fn escaped(value: &str) -> String {
-            value
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-                .replace('"', "&quot;")
-                .replace('\'', "&#39;")
-        }
         let mut html = String::from("<html><body><!--StartFragment-->");
-        for paragraph in &self.paragraphs {
-            let alignment = match paragraph.alignment.as_deref() {
-                Some("left" | "start") => "left",
-                Some("right" | "end") => "right",
-                Some("center") => "center",
-                Some("both" | "distribute") => "justify",
-                _ => "left",
+        let mut paragraphs = 0;
+        for table in &self.tables {
+            if table.first < paragraphs {
+                continue;
+            }
+            let Some(before) = self.paragraphs.get(paragraphs..table.first) else {
+                break;
             };
-            html.push_str(&format!(
-                "<p style=\"margin:0;white-space:pre-wrap;text-align:{alignment}\">"
-            ));
-            for run in &paragraph.runs {
-                let style = &run.style;
-                let mut css = String::new();
-                if let Some(bold) = style.bold {
-                    css.push_str(if bold {
-                        "font-weight:700;"
-                    } else {
-                        "font-weight:400;"
-                    });
-                }
-                if let Some(italic) = style.italic {
-                    css.push_str(if italic {
-                        "font-style:italic;"
-                    } else {
-                        "font-style:normal;"
-                    });
-                }
-                let mut decorations = Vec::new();
-                if style.underline == Some(true) {
-                    decorations.push("underline");
-                }
-                if style.strike == Some(true) {
-                    decorations.push("line-through");
-                }
-                if !decorations.is_empty() {
-                    css.push_str(&format!("text-decoration:{};", decorations.join(" ")));
-                } else if style.underline.is_some() || style.strike.is_some() {
-                    css.push_str("text-decoration:none;");
-                }
-                match style.baseline.as_deref() {
-                    Some("superscript") => css.push_str("vertical-align:super;"),
-                    Some("subscript") => css.push_str("vertical-align:sub;"),
-                    _ => {}
-                }
-                if let Some(size) = style
-                    .font_size
-                    .filter(|size| size.is_finite() && *size > 0.0)
-                {
-                    css.push_str(&format!("font-size:{size}pt;"));
-                }
-                if let Some(family) = &style.font_family {
-                    // Quote the CSS string before escaping the HTML attribute.
-                    let family = family
-                        .replace('\\', "\\\\")
-                        .replace('\'', "\\'")
-                        .replace(['\r', '\n', '\0'], " ");
-                    css.push_str(&format!("font-family:'{family}';"));
-                }
-                if let Some(color) = &style.color {
-                    let color = color.strip_prefix('#').unwrap_or(color);
-                    if color.len() == 6 && color.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                        css.push_str(&format!("color:#{color};"));
-                    }
-                }
-                html.push_str(&format!("<span style=\"{}\">", escaped(&css)));
-                html.push_str(
-                    &escaped(&run.text).replace('\n', "<br data-jade-line-break=\"true\">"),
-                );
-                html.push_str("</span>");
+            for paragraph in before {
+                write_paragraph_html(paragraph, &mut html);
             }
-            if paragraph.runs.is_empty() {
-                html.push_str("<br>");
+            paragraphs = table.first;
+            let Some(end) = table.first.checked_add(table.cells) else {
+                continue;
+            };
+            let Some(cells) = self.paragraphs.get(paragraphs..end) else {
+                continue;
+            };
+            if table::write_html(table, cells, &mut html, write_paragraph_html) {
+                paragraphs = end;
             }
-            html.push_str("</p>");
+        }
+        for paragraph in &self.paragraphs[paragraphs..] {
+            write_paragraph_html(paragraph, &mut html);
         }
         html.push_str("<!--EndFragment--></body></html>");
         html
@@ -670,6 +777,7 @@ impl RichClip {
                 }
                 continue;
             }
+            let grid_cell = builder.table_tag(&name, tag, closing);
             let block = BLOCKS.contains(&name.as_str());
             if name == "br" {
                 if builder.current.runs.is_empty() {
@@ -720,7 +828,10 @@ impl RichClip {
             if block {
                 builder.break_paragraph(false);
             }
-            if matches!(name.as_str(), "td" | "th") && !builder.current.runs.is_empty() {
+            if !grid_cell
+                && matches!(name.as_str(), "td" | "th")
+                && !builder.current.runs.is_empty()
+            {
                 // Cells of a row read as one line, a tab between them.
                 let frame = stack.last().cloned().unwrap_or_default();
                 builder.space = None;
@@ -742,6 +853,24 @@ impl RichClip {
             }
             if name == "pre" {
                 builder.preformatted += 1;
+            }
+            // A row or cell can end implicitly when its sibling opens.
+            if grid_cell
+                || (name == "tr" && builder.table.as_ref().is_some_and(table::Import::is_outer))
+            {
+                let table_start = stack
+                    .iter()
+                    .rposition(|frame| frame.tag == "table")
+                    .unwrap_or(0);
+                if let Some(sibling) = stack[table_start + 1..].iter().position(|frame| {
+                    if grid_cell {
+                        matches!(frame.tag.as_str(), "td" | "th")
+                    } else {
+                        frame.tag == "tr"
+                    }
+                }) {
+                    stack.truncate(table_start + 1 + sibling);
+                }
             }
             let parent = stack.last().cloned().unwrap_or_default();
             let mut frame = frame_for(&name, tag, &parent);
