@@ -7,7 +7,7 @@ use jade_docx_reader::document::{
     BodyElement, Paragraph, Table, TableCell, TableColumn, TableLayoutMode, TableRow,
 };
 
-use super::{attribute, css_color, ClipParagraph};
+use super::{attribute, css_color, ClipParagraph, IncomingParagraph};
 use crate::word::clipboard::{ClipRow, ClipTable};
 
 /// Limits work introduced by expanding untrusted HTML span attributes.
@@ -202,7 +202,7 @@ impl Import {
     /// Reorder an imported table only after its paragraph coverage and grid have been validated.
     pub(super) fn finish(
         mut self,
-        paragraphs: &mut Vec<ClipParagraph>,
+        paragraphs: &mut Vec<IncomingParagraph>,
         nested: bool,
     ) -> Option<Imported> {
         if self.rows.is_empty() {
@@ -322,7 +322,7 @@ impl Import {
                     }));
                 } else {
                     counts.push(1);
-                    paragraphs.push(ClipParagraph::default());
+                    paragraphs.push(IncomingParagraph::default());
                 }
             };
             let mut column = 0;
@@ -431,13 +431,13 @@ pub(super) fn write_html(
     table: &ClipTable,
     paragraphs: &[ClipParagraph],
     html: &mut String,
-    write_paragraph: impl Fn(&ClipParagraph, &mut String),
+    write_paragraph: impl Fn(usize, &ClipParagraph, &mut String),
 ) -> bool {
     use std::fmt::Write;
 
     if let Some(grid) = &table.nested_grid {
         let start = html.len();
-        let mut paragraphs = paragraphs.iter();
+        let mut paragraphs = paragraphs.iter().enumerate();
         if write_nested(grid.layout(), &mut paragraphs, html, &write_paragraph, true).is_some()
             && paragraphs.len() == 0
         {
@@ -561,8 +561,8 @@ pub(super) fn write_html(
                 let _ = write!(html, " style=\"background-color:#{color}\"");
             }
             html.push('>');
-            for paragraph in &paragraphs[range] {
-                write_paragraph(paragraph, html);
+            for index in range {
+                write_paragraph(index, &paragraphs[index], html);
             }
             html.push_str("</td>");
         }
@@ -575,9 +575,9 @@ pub(super) fn write_html(
 
 fn write_nested(
     table: &Table,
-    paragraphs: &mut std::slice::Iter<'_, ClipParagraph>,
+    paragraphs: &mut std::iter::Enumerate<std::slice::Iter<'_, ClipParagraph>>,
     html: &mut String,
-    write_paragraph: &impl Fn(&ClipParagraph, &mut String),
+    write_paragraph: &impl Fn(usize, &ClipParagraph, &mut String),
     visible: bool,
 ) -> Option<()> {
     use std::fmt::Write;
@@ -661,9 +661,9 @@ fn write_nested(
             for block in &cell.blocks {
                 match block {
                     BodyElement::Paragraph(_) => {
-                        let paragraph = paragraphs.next()?;
+                        let (index, paragraph) = paragraphs.next()?;
                         if show_cell {
-                            write_paragraph(paragraph, html);
+                            write_paragraph(index, paragraph, html);
                         } else if paragraph.runs.iter().any(|run| !run.text.is_empty()) {
                             // An authored continuation can contain hidden text.
                             // Keep it in the paragraph fallback.
