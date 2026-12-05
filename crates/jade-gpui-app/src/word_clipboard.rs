@@ -181,6 +181,11 @@ pub(crate) fn import_html(html: &str) -> Option<RichClip> {
     (!clip.paragraphs.is_empty()).then_some(clip)
 }
 
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn has_native_plain_text() -> bool {
+    mac::has_plain_text(&mac::general())
+}
+
 pub(crate) fn read(cx: &App) -> Option<Contents> {
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(external) = mac::read(&mac::general()) {
@@ -275,6 +280,14 @@ mod mac {
         NSPasteboard::generalPasteboard()
     }
 
+    pub(super) fn has_plain_text(board: &NSPasteboard) -> bool {
+        // GPUI returns a string before trying image types when this type is listed.
+        let plain_type = unsafe { NSPasteboardTypeString };
+        board
+            .types()
+            .is_some_and(|types| types.containsObject(plain_type))
+    }
+
     pub(super) fn write(board: &NSPasteboard, text: &str, html: &str) -> bool {
         let item = NSPasteboardItem::new();
         // AppKit provides immutable string constants for these standard types.
@@ -317,6 +330,31 @@ mod mac {
             })
         });
         (text.is_some() || html.is_some() || rtf.is_some()).then_some(External { text, html, rtf })
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn appkit_picture_probe_can_skip_a_board_that_advertises_text() {
+        use objc2_app_kit::NSPasteboardTypePNG;
+
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let image_only = NSPasteboardItem::new();
+        let png = NSData::with_bytes(b"\x89PNG\r\n\x1a\n");
+        let (png_type, plain_type) = unsafe { (NSPasteboardTypePNG, NSPasteboardTypeString) };
+        assert!(image_only.setData_forType(&png, png_type));
+        assert!(
+            board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(
+                &*image_only
+            )]))
+        );
+        assert!(!has_plain_text(&board));
+
+        let both = NSPasteboardItem::new();
+        assert!(both.setData_forType(&png, png_type));
+        assert!(both.setString_forType(&NSString::from_str(""), plain_type));
+        board.clearContents();
+        assert!(board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(&*both)])));
+        assert!(has_plain_text(&board));
     }
 
     #[cfg(test)]
