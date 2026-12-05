@@ -61,10 +61,10 @@ pub(crate) struct External {
 }
 
 impl External {
-    fn has_rtf(&self) -> bool {
+    fn has_rtf_data(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.rtf.is_some()
+            self.rtf.as_ref().is_some_and(|rtf| rtf.data().is_some())
         }
         #[cfg(not(target_os = "macos"))]
         false
@@ -124,7 +124,9 @@ impl Contents {
                 if external.html.is_some() {
                     formats.push(PasteFormat::Html);
                 }
-                if external.has_rtf() {
+                // Capture the bytes while the dialog opens, in case the
+                // pasteboard is replaced before the user confirms.
+                if external.has_rtf_data() {
                     formats.push(PasteFormat::FormattedText);
                 }
                 formats.extend(PasteFormat::available(false));
@@ -182,7 +184,7 @@ pub(crate) fn import_html(html: &str) -> Option<RichClip> {
 pub(crate) fn read(cx: &App) -> Option<Contents> {
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(external) = mac::read(&mac::general()) {
-        if external.html.is_some() || external.has_rtf() {
+        if external.html.is_some() || external.rtf.is_some() {
             return Some(classify(external));
         }
     }
@@ -235,29 +237,36 @@ mod mac {
     const MAX_RTF_BYTES: usize = 32 * 1024 * 1024;
 
     pub(super) struct Rtf {
-        data: Retained<NSData>,
+        item: Retained<NSPasteboardItem>,
+        data: OnceCell<Option<Retained<NSData>>>,
         clip: OnceCell<Option<RichClip>>,
     }
 
     impl Rtf {
-        fn decode(data: &NSData) -> Option<RichClip> {
-            let clip = RichClip::from_rtf(&data.to_vec()).ok()?;
+        pub(super) fn data(&self) -> Option<&NSData> {
+            // Reading promised data can ask the source application to generate it.
+            self.data
+                .get_or_init(|| {
+                    self.item
+                        .dataForType(unsafe { NSPasteboardTypeRTF })
+                        .filter(|data| (1..=MAX_RTF_BYTES).contains(&data.length()))
+                })
+                .as_deref()
+        }
+
+        fn decode(&self) -> Option<RichClip> {
+            let clip = RichClip::from_rtf(&self.data()?.to_vec()).ok()?;
             (!clip.paragraphs.is_empty()).then_some(clip)
         }
 
         pub(super) fn plain_text(&self) -> Option<String> {
-            let clip = self
-                .clip
-                .get_or_init(|| Self::decode(&self.data))
-                .as_ref()?;
+            let clip = self.clip.get_or_init(|| self.decode()).as_ref()?;
             let text = clip.plain_text();
             (!text.is_empty()).then_some(text)
         }
 
-        pub(super) fn into_clip(self) -> Option<RichClip> {
-            self.clip
-                .into_inner()
-                .unwrap_or_else(|| Self::decode(&self.data))
+        pub(super) fn into_clip(mut self) -> Option<RichClip> {
+            self.clip.take().unwrap_or_else(|| self.decode())
         }
     }
 
@@ -300,17 +309,13 @@ mod mac {
             .then(|| item.stringForType(html_type))
             .flatten()
             .map(|value| value.to_string());
-        let rtf = types
-            .containsObject(rtf_type)
-            .then(|| item.dataForType(rtf_type))
-            .flatten()
-            .filter(|data| (1..=MAX_RTF_BYTES).contains(&data.length()))
-            .map(|data| {
-                Box::new(Rtf {
-                    data,
-                    clip: OnceCell::new(),
-                })
-            });
+        let rtf = types.containsObject(rtf_type).then(|| {
+            Box::new(Rtf {
+                item,
+                data: OnceCell::new(),
+                clip: OnceCell::new(),
+            })
+        });
         (text.is_some() || html.is_some() || rtf.is_some()).then_some(External { text, html, rtf })
     }
 
@@ -379,6 +384,93 @@ mod mac {
         assert_eq!(picture.bytes.len(), 68);
         assert!(picture.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(clip.plain_text().ends_with("日本"));
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn appkit_requests_promised_rtf_only_when_used() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        use objc2::runtime::{NSObject, NSObjectProtocol};
+        use objc2::{define_class, msg_send, AnyThread, DefinedClass};
+        use objc2_app_kit::NSPasteboardItemDataProvider;
+
+        use super::{Contents, PasteFormat, PasteMode};
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[ivars = Arc<AtomicUsize>]
+            struct TestRtfProvider;
+
+            unsafe impl NSObjectProtocol for TestRtfProvider {}
+
+            unsafe impl NSPasteboardItemDataProvider for TestRtfProvider {
+                #[unsafe(method(pasteboard:item:provideDataForType:))]
+                fn provide_data(&self, _board: Option<&NSPasteboard>, item: &NSPasteboardItem, kind: &NSString) {
+                    self.ivars().fetch_add(1, Ordering::Relaxed);
+                    item.setData_forType(&NSData::with_bytes(br"{\rtf1\ansi\b RTF}"), kind);
+                }
+            }
+        );
+
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let provider: Retained<TestRtfProvider> = unsafe {
+            msg_send![
+                super(TestRtfProvider::alloc().set_ivars(requests.clone())),
+                init
+            ]
+        };
+        let item = NSPasteboardItem::new();
+        let rtf_type = unsafe { NSPasteboardTypeRTF };
+        assert!(item.setDataProvider_forTypes(
+            ProtocolObject::from_ref(&*provider),
+            &NSArray::from_slice(&[rtf_type]),
+        ));
+        assert!(
+            item.setString_forType(&NSString::from_str("<p>HTML</p>"), unsafe {
+                NSPasteboardTypeHTML
+            })
+        );
+        assert!(
+            item.setString_forType(&NSString::from_str("Plain"), unsafe {
+                NSPasteboardTypeString
+            })
+        );
+        assert!(board.writeObjects(&NSArray::from_slice(&[ProtocolObject::from_ref(&*item)])));
+
+        let contents = Contents::External(read(&board).unwrap());
+        assert_eq!(
+            contents
+                .into_clip(PasteMode::KeepSource)
+                .unwrap()
+                .plain_text(),
+            "HTML"
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+        let contents = Contents::External(read(&board).unwrap());
+        assert_eq!(
+            contents
+                .into_clip(PasteMode::TextOnly)
+                .unwrap()
+                .plain_text(),
+            "Plain"
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), 0);
+
+        let dialog = Contents::External(read(&board).unwrap());
+        assert!(dialog.formats().contains(&PasteFormat::FormattedText));
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
+        assert!(write(&board, "new copy", "<p>new copy</p>"));
+        assert_eq!(
+            dialog
+                .into_format(PasteFormat::FormattedText)
+                .unwrap()
+                .plain_text(),
+            "RTF"
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), 1);
     }
 
     #[cfg(test)]
