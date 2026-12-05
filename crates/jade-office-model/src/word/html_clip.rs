@@ -19,8 +19,9 @@ use std::rc::Rc;
 
 use jade_docx_headless_api::HeadlessRunStyle;
 
-use super::clipboard::{ClipLink, ClipParagraph, ClipRun, ClipTable, RichClip};
+use super::clipboard::{ClipLink, ClipParagraph, ClipPicture, ClipRun, ClipTable, RichClip};
 
+mod picture;
 mod table;
 
 /// Elements whose start and end break the paragraph.
@@ -178,6 +179,10 @@ fn css_family(value: &str) -> Option<String> {
 
 /// `name="value"`, `name='value'` or `name=value` in a start tag.
 fn attribute(tag: &str, name: &str) -> Option<String> {
+    attribute_value(tag, name).map(Cow::into_owned)
+}
+
+fn attribute_value<'a>(tag: &'a str, name: &str) -> Option<Cow<'a, str>> {
     let bytes = tag.as_bytes();
     let mut at = bytes.iter().position(u8::is_ascii_whitespace)?;
     while at < bytes.len() {
@@ -222,7 +227,7 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
             }
         }
         if key.eq_ignore_ascii_case(name) {
-            return Some(decode_entities(value).into_owned());
+            return Some(decode_entities(value));
         }
     }
     None
@@ -455,6 +460,7 @@ fn alignment(value: &str) -> Option<String> {
 struct IncomingParagraph {
     paragraph: ClipParagraph,
     links: Vec<ClipLink>,
+    pictures: Vec<ClipPicture>,
 }
 
 #[derive(Default)]
@@ -465,6 +471,7 @@ struct Builder {
     ignored_table_depth: usize,
     current: ClipParagraph,
     current_links: Vec<ClipLink>,
+    current_pictures: Vec<ClipPicture>,
     current_bytes: usize,
     /// White space is pending before the next text, collapsed to one, in
     /// the style of the text it was in.
@@ -516,49 +523,62 @@ impl Builder {
             self.current.alignment = frame.alignment.clone();
         }
         if self.preformatted > 0 || frame.preserve_whitespace {
-            if let Some((style, link)) = self.space.take() {
-                if self
-                    .current
-                    .runs
-                    .last()
-                    .is_some_and(|run| !run.text.ends_with('\n'))
-                {
-                    self.push(" ", &style, link.as_deref());
-                }
-            }
+            self.flush_space();
             self.push(text, &frame.style, frame.link.as_deref());
             return;
         }
-        let mut collapsed = String::new();
-        for character in text.chars() {
-            // CSS collapses document whitespace, not Unicode space separators.
-            // Preserve NBSP, narrow NBSP and width-specific spaces verbatim.
-            if matches!(character, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
-                if self.space.is_none() {
-                    // The space keeps the style of the text it was in.
-                    self.push(
-                        &std::mem::take(&mut collapsed),
-                        &frame.style,
-                        frame.link.as_deref(),
-                    );
-                    self.space = Some((frame.style.clone(), frame.link.clone()));
-                }
+        let mut start = 0;
+        // Only these ASCII bytes can collapse. The slices always start
+        // and end at UTF-8 boundaries, including beside Unicode spaces.
+        for (at, byte) in text.bytes().enumerate() {
+            if !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0c') {
                 continue;
             }
-            if let Some((style, link)) = self.space.take() {
-                // None at a paragraph's start.
-                if self
-                    .current
-                    .runs
-                    .last()
-                    .is_some_and(|run| !run.text.ends_with('\n'))
-                {
-                    self.push(" ", &style, link.as_deref());
-                }
+            if start < at {
+                self.flush_space();
+                self.push(&text[start..at], &frame.style, frame.link.as_deref());
             }
-            collapsed.push(character);
+            if self.space.is_none() {
+                self.space = Some((frame.style.clone(), frame.link.clone()));
+            }
+            start = at + 1;
         }
-        self.push(&collapsed, &frame.style, frame.link.as_deref());
+        if start < text.len() {
+            self.flush_space();
+            self.push(&text[start..], &frame.style, frame.link.as_deref());
+        }
+    }
+
+    fn flush_space(&mut self) {
+        let Some((style, link)) = self.space.take() else {
+            return;
+        };
+        if self
+            .current_pictures
+            .last()
+            .is_some_and(|picture| picture.offset == self.current_bytes)
+            || self
+                .current
+                .runs
+                .last()
+                .is_some_and(|run| !run.text.ends_with('\n'))
+        {
+            self.push(" ", &style, link.as_deref());
+        }
+    }
+
+    fn picture(&mut self, tag: &str, frame: &Frame) {
+        let Some(mut picture) = picture::read(tag) else {
+            return;
+        };
+        self.flush_space();
+        self.placeholder_break = false;
+        if self.current.alignment.is_none() {
+            self.current.alignment = frame.alignment.clone();
+        }
+        picture.offset = self.current_bytes;
+        picture.shown = picture.offset + self.current_pictures.len() * '\u{fffc}'.len_utf8();
+        self.current_pictures.push(picture);
     }
 
     /// Ends a block, retaining explicit empty paragraphs and BR placeholders.
@@ -571,13 +591,14 @@ impl Builder {
         }
         self.current_bytes = 0;
         let forced = forced || placeholder;
-        if self.current.runs.is_empty() && !forced {
+        if self.current.runs.is_empty() && self.current_pictures.is_empty() && !forced {
             self.current = ClipParagraph::default();
             return;
         }
         self.paragraphs.push(IncomingParagraph {
             paragraph: std::mem::take(&mut self.current),
             links: std::mem::take(&mut self.current_links),
+            pictures: std::mem::take(&mut self.current_pictures),
         });
     }
 
@@ -672,6 +693,7 @@ impl Builder {
         self.break_paragraph(false);
         let mut paragraphs = Vec::with_capacity(self.paragraphs.len());
         let mut links = Vec::new();
+        let mut pictures = Vec::new();
         for incoming in self.paragraphs {
             let paragraph = paragraphs.len();
             paragraphs.push(incoming.paragraph);
@@ -681,11 +703,15 @@ impl Builder {
                     .into_iter()
                     .map(|link| ClipLink { paragraph, ..link }),
             );
+            pictures.extend(incoming.pictures.into_iter().map(|picture| ClipPicture {
+                paragraph,
+                ..picture
+            }));
         }
         RichClip {
             paragraphs,
             notes: Vec::new(),
-            pictures: Vec::new(),
+            pictures,
             tables: self.tables,
             fields: Vec::new(),
             links,
@@ -775,7 +801,12 @@ fn write_run_html(run: &ClipRun, text: &str, html: &mut String) {
     html.push_str("</span>");
 }
 
-fn write_paragraph_html(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut String) {
+fn write_paragraph_html(
+    paragraph: &ClipParagraph,
+    links: &[ClipLink],
+    pictures: &[ClipPicture],
+    html: &mut String,
+) {
     let alignment = match paragraph.alignment.as_deref() {
         Some("left" | "start") => "left",
         Some("right" | "end") => "right",
@@ -786,20 +817,52 @@ fn write_paragraph_html(paragraph: &ClipParagraph, links: &[ClipLink], html: &mu
     html.push_str(&format!(
         "<p style=\"margin:0;white-space:pre-wrap;text-align:{alignment}\">"
     ));
-    if links.is_empty() {
+    let has_picture = if links.is_empty() && pictures.is_empty() {
         for run in &paragraph.runs {
             write_run_html(run, &run.text, html);
         }
+        false
     } else {
-        write_linked_runs(paragraph, links, html);
-    }
-    if paragraph.runs.is_empty() {
+        write_inline_runs(paragraph, links, pictures, html)
+    };
+    if paragraph.runs.is_empty() && !has_picture {
         html.push_str("<br>");
     }
     html.push_str("</p>");
 }
 
-fn write_linked_runs(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut String) {
+enum Inline<'a> {
+    OpenLink(&'a str, Option<&'a str>),
+    CloseLink,
+    Picture(&'a ClipPicture),
+}
+
+impl Inline<'_> {
+    fn write(self, html: &mut String) {
+        match self {
+            Self::OpenLink(address, tooltip) => {
+                html.push_str("<a href=\"");
+                write_escaped(html, address, false);
+                html.push('"');
+                if let Some(tooltip) = tooltip {
+                    html.push_str(" title=\"");
+                    write_escaped(html, tooltip, false);
+                    html.push('"');
+                }
+                html.push('>');
+            }
+            Self::CloseLink => html.push_str("</a>"),
+            Self::Picture(picture) => picture::write(picture, html),
+        }
+    }
+}
+
+fn write_inline_runs(
+    paragraph: &ClipParagraph,
+    links: &[ClipLink],
+    pictures: &[ClipPicture],
+    html: &mut String,
+) -> bool {
     let text: String = paragraph.runs.iter().map(|run| run.text.as_str()).collect();
     let mut boundaries = Vec::new();
     let mut previous_end = 0;
@@ -817,33 +880,41 @@ fn write_linked_runs(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut S
         {
             continue;
         }
-        boundaries.push((link.offset, Some((address, link.tooltip.as_deref()))));
-        boundaries.push((end, None));
+        boundaries.push((
+            link.offset,
+            Inline::OpenLink(address, link.tooltip.as_deref()),
+        ));
+        boundaries.push((end, Inline::CloseLink));
         previous_end = end;
+    }
+    let mut has_picture = false;
+    for picture in pictures {
+        if text.is_char_boundary(picture.offset) && picture::can_export(picture) {
+            boundaries.push((picture.offset, Inline::Picture(picture)));
+            has_picture = true;
+        }
+    }
+    if has_picture {
+        boundaries.sort_by_key(|(offset, inline)| {
+            let order = match inline {
+                Inline::CloseLink => (0, 0),
+                Inline::Picture(picture) => (1, picture.shown),
+                Inline::OpenLink(..) => (2, 0),
+            };
+            (*offset, order)
+        });
     }
     let mut boundaries = boundaries.into_iter().peekable();
     let mut start = 0;
     for run in &paragraph.runs {
         let end = start + run.text.len();
         let mut local = 0;
-        while let Some((offset, anchor)) = boundaries.next_if(|(offset, _)| *offset <= end) {
+        while let Some((offset, inline)) = boundaries.next_if(|(offset, _)| *offset <= end) {
             let at = offset - start;
             if local < at {
                 write_run_html(run, &run.text[local..at], html);
             }
-            if let Some((address, tooltip)) = anchor {
-                html.push_str("<a href=\"");
-                write_escaped(html, address, false);
-                html.push('"');
-                if let Some(tooltip) = tooltip {
-                    html.push_str(" title=\"");
-                    write_escaped(html, tooltip, false);
-                    html.push('"');
-                }
-                html.push('>');
-            } else {
-                html.push_str("</a>");
-            }
+            inline.write(html);
             local = at;
         }
         if local < run.text.len() {
@@ -851,17 +922,32 @@ fn write_linked_runs(paragraph: &ClipParagraph, links: &[ClipLink], html: &mut S
         }
         start = end;
     }
+    // A paragraph can consist of pictures alone, without a text run.
+    for (_, inline) in boundaries {
+        inline.write(html);
+    }
+    has_picture
 }
 
 impl RichClip {
     /// HTML for other applications, alongside `plain_text()` on the clipboard.
-    /// Text, formatting and supported link addresses are emitted with escaping.
+    /// Text, formatting, supported links and embedded bitmap images.
     pub fn to_html(&self) -> String {
         let mut html = String::from("<html><body><!--StartFragment-->");
         let write_paragraph = |index: usize, paragraph: &ClipParagraph, html: &mut String| {
             let first = self.links.partition_point(|link| link.paragraph < index);
             let count = self.links[first..].partition_point(|link| link.paragraph == index);
-            write_paragraph_html(paragraph, &self.links[first..first + count], html);
+            let pictures_at = self
+                .pictures
+                .partition_point(|picture| picture.paragraph < index);
+            let picture_count =
+                self.pictures[pictures_at..].partition_point(|picture| picture.paragraph == index);
+            write_paragraph_html(
+                paragraph,
+                &self.links[first..first + count],
+                &self.pictures[pictures_at..pictures_at + picture_count],
+                html,
+            );
         };
         let mut paragraphs = 0;
         for table in &self.tables {
@@ -967,6 +1053,7 @@ impl RichClip {
                 // break. A lone browser placeholder BR stays an empty block;
                 // exported genuine breaks are marked to disambiguate that case.
                 let placeholder = builder.current.runs.is_empty()
+                    && builder.current_pictures.is_empty()
                     && attribute(tag, "data-jade-line-break").as_deref() != Some("true");
                 let frame = stack.last().expect("base frame");
                 builder.space = None;
@@ -1029,6 +1116,8 @@ impl RichClip {
             if void {
                 if name == "hr" {
                     builder.break_paragraph(false);
+                } else if name == "img" {
+                    builder.picture(tag, stack.last().expect("base frame"));
                 }
                 continue;
             }

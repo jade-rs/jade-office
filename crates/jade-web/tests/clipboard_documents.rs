@@ -610,3 +610,99 @@ fn clipboard_html_export_links_can_cross_run_boundaries() {
     assert_eq!(reopened.links, clip.links);
     assert_eq!(reopened.plain_text(), clip.plain_text());
 }
+
+#[test]
+fn clipboard_html_round_trips_an_inline_picture_in_a_merged_row() {
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+
+    let source = concat!(
+        "<table><tr><td rowspan='2'>左</td><td>上</td></tr>",
+        "<tr><td><p>前 <img width='14' style='width:9pt' alt='説明 &amp; 詳細' title='印'",
+        " src='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='> 後",
+        "<img src='https://example.org/external.png'>",
+        "</p></td></tr></table>"
+    );
+    let clip = RichClip::from_html(source);
+    assert_eq!(clip.pictures.len(), 1);
+    let picture = &clip.pictures[0];
+    assert_eq!((picture.width, picture.height), (12.0, 12.0));
+    assert_eq!(picture.offset, "前 ".len());
+    assert_eq!(picture.description.as_deref(), Some("説明 & 詳細"));
+
+    let exported = clip.to_html();
+    assert!(exported.contains("<img src=\"data:image/png;base64,"));
+    let reparsed = RichClip::from_html(&exported);
+    assert_eq!(reparsed.pictures, clip.pictures);
+    let mut target = common::open_bytes(&blank_document(Blank::Japanese));
+    target.place_caret(0, 0);
+    target.paste_rich(&reparsed).unwrap();
+    let saved = target.export_docx().unwrap();
+    let reopened = common::open_bytes(&saved);
+    let word = reopened.word_document();
+    let paragraph = (0..reopened.paragraph_count())
+        .find(|&index| word.rendered_paragraph_text(index) == "前 \u{fffc} 後")
+        .expect("the picture stays between the surrounding text");
+    let image = word
+        .paragraph(paragraph)
+        .unwrap()
+        .runs
+        .iter()
+        .find_map(|run| run.image.as_ref())
+        .unwrap();
+    assert_eq!(image.title.as_deref(), Some("印"));
+    assert_eq!(image.description.as_deref(), Some("説明 & 詳細"));
+    assert_eq!(image.width_px, Some(12.0));
+    assert_eq!(word.table_dimensions(0), Some((2, 2)));
+    let package = jade_opc::OpcPackage::open(&saved).unwrap();
+    let media = package
+        .part_names()
+        .iter()
+        .find(|name| name.starts_with("word/media/"))
+        .unwrap();
+    assert_eq!(package.part(media).unwrap(), picture.bytes);
+}
+
+#[test]
+fn clipboard_html_exports_a_picture_only_word_selection() {
+    use jade_web::word::clipboard::RichClip;
+    use jade_web::word::new::{blank_document, Blank};
+    use jade_web::word::picture::WordPicture;
+
+    let mut source = common::open_bytes(&blank_document(Blank::Japanese));
+    source.place_caret(0, 0);
+    let mut picture = Vec::new();
+    image::RgbaImage::from_pixel(2, 1, image::Rgba([0, 28, 144, 255]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut picture),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    source.insert_picture(picture.clone()).unwrap();
+    let mut second = Vec::new();
+    image::RgbImage::from_pixel(1, 2, image::Rgb([144, 28, 0]))
+        .write_to(
+            &mut std::io::Cursor::new(&mut second),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+    source.place_caret(0, '\u{fffc}'.len_utf8());
+    source.insert_picture(second.clone()).unwrap();
+    source
+        .select((0, 0), (0, 2 * '\u{fffc}'.len_utf8()))
+        .unwrap();
+    let exported = source.copy_rich().unwrap().to_html();
+    let clip = RichClip::from_html(&exported);
+    assert_eq!(clip.paragraphs.len(), 1);
+    assert_eq!(clip.pictures.len(), 2, "{exported}");
+    assert_eq!(clip.pictures[0].bytes, picture);
+    assert_eq!(
+        (clip.pictures[0].width, clip.pictures[0].height),
+        (2.0, 1.0)
+    );
+    assert_eq!(clip.pictures[1].bytes, second);
+    assert_eq!(
+        (clip.pictures[1].width, clip.pictures[1].height),
+        (1.0, 2.0)
+    );
+}

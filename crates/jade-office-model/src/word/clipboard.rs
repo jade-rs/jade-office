@@ -186,9 +186,10 @@ pub struct RichClipboardCopy {
 
 impl RichClipboardCopy {
     pub fn new(clip: RichClip, text: String, marker: String) -> Self {
-        let html =
-            clip.to_html()
-                .replacen("<p ", &format!("<p data-jade-clipboard=\"{marker}\" "), 1);
+        let mut html = clip.to_html();
+        if let Some(start) = html.find("<p ") {
+            html.insert_str(start + 3, &format!("data-jade-clipboard=\"{marker}\" "));
+        }
         Self {
             clip,
             marker,
@@ -976,7 +977,7 @@ fn join_cell_paragraphs(clip: &mut RichClip) {
 }
 
 /// The bytes of a `data:` URI's base64 payload, and its type.
-fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+pub(super) fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
     let rest = uri.strip_prefix("data:")?;
     let (header, payload) = rest.split_once(',')?;
     let mime = header.strip_suffix(";base64")?.to_string();
@@ -1870,6 +1871,9 @@ pub trait WordClipboard: WordSession {
     /// Pastes `clip` the way `mode` says — 元の書式を保持, 書式を結合 or
     /// テキストのみ保持 — as one undo step. Returns where the caret goes.
     fn paste_as(&mut self, clip: &RichClip, mode: PasteMode) -> Result<Position, String> {
+        if mode == PasteMode::KeepSource {
+            return self.paste_rich(clip);
+        }
         let range = self.selection_range().ok_or("no caret")?;
         let (start, _) = range.normalized();
         let inherited = self

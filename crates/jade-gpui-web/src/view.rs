@@ -4388,25 +4388,31 @@ impl EntityInputHandler for DocView {
             let gpui::ClipboardEntry::String(string) = entry else {
                 return None;
             };
-            let metadata = string.metadata_json::<std::collections::BTreeMap<String, String>>()?;
-            metadata.get("text/html").cloned()
+            let mut metadata =
+                string.metadata_json::<std::collections::BTreeMap<String, String>>()?;
+            metadata.remove("text/html")
         });
-        let html_clip = html.as_ref().and_then(|html| {
-            let clip = jade_web::word::clipboard::RichClip::from_html(html);
-            (!clip.paragraphs.is_empty()).then_some(clip)
-        });
-        let Some(text) = item
-            .text()
-            .filter(|text| !text.is_empty())
-            .or_else(|| html_clip.as_ref().map(|clip| clip.plain_text()))
-        else {
-            return;
+        let parse_html = || {
+            html.as_deref().and_then(|html| {
+                let clip = jade_web::word::clipboard::RichClip::from_html(html);
+                (!clip.paragraphs.is_empty()).then_some(clip)
+            })
+        };
+        let (text, html_clip) = match item.text().filter(|text| !text.is_empty()) {
+            Some(text) => (text, None),
+            None => {
+                let Some(clip) = parse_html() else { return };
+                (clip.plain_text(), Some(clip))
+            }
         };
         if matches!(&self.document, Document::Pages { comment: None, find, .. } if !find.as_ref().is_some_and(|bar| bar.active))
         {
-            let clip = OBJECT_CLIP
-                .with(|kept| kept.borrow().clone())
-                .filter(|clip| clip.matches(&text, html.as_deref()));
+            let clip = OBJECT_CLIP.with(|kept| {
+                kept.borrow()
+                    .as_ref()
+                    .filter(|clip| clip.matches(&text, html.as_deref()))
+                    .cloned()
+            });
             if let Some(clip) = clip {
                 self.paste_object_copy(&clip, cx);
                 return;
@@ -4431,42 +4437,34 @@ impl EntityInputHandler for DocView {
             Document::Pages {
                 object: Some(_), ..
             } => {}
-            // Copied here, and still what the clipboard holds: with its
-            // formatting, as one undo step.
-            Document::Pages { .. }
-                if RICH_CLIP.with(|kept| {
+            Document::Pages { .. } => {
+                use jade_web::word::clipboard::WordClipboard;
+                let own = RICH_CLIP.with(|kept| {
                     kept.borrow()
                         .as_ref()
-                        .is_some_and(|clip| clip.matches(&text, html.as_deref()))
-                }) =>
-            {
-                let clip = RICH_CLIP.with(|kept| kept.borrow().clone());
-                // Word のオプション's 貼り付けの既定 for a copy from this
-                // document or another.
-                let mode = word_views::prefs::default_paste(&self.name);
-                self.word_edit(cx, move |document| {
-                    use jade_web::word::clipboard::WordClipboard;
-                    let Some(clip) = clip else {
-                        return Ok(());
-                    };
-                    let caret = document.paste_as(&clip.clip, mode)?;
-                    document.place_caret(caret.0, caret.1);
-                    Ok(())
+                        .filter(|copy| copy.matches(&text, html.as_deref()))
+                        .map(|copy| copy.clip.clone())
                 });
-            }
-            Document::Pages { .. } if html_clip.is_some() => {
-                use jade_web::word::clipboard::WordClipboard;
-                let clip = html_clip.unwrap();
-                let mode = word_views::prefs::paste_mode(word_views::prefs::Source::OtherProgram);
-                self.word_edit(cx, move |document| {
-                    let caret = document.paste_as(&clip, mode)?;
-                    document.place_caret(caret.0, caret.1);
-                    Ok(())
-                });
-            }
-            Document::Pages { .. } => {
-                // Lines become paragraphs, as they were when copied out.
-                self.word_edit(cx, move |document| document.paste(&text));
+                let paste = if let Some(clip) = own {
+                    Some((clip, word_views::prefs::default_paste(&self.name)))
+                } else {
+                    html_clip.or_else(parse_html).map(|clip| {
+                        (
+                            clip,
+                            word_views::prefs::paste_mode(word_views::prefs::Source::OtherProgram),
+                        )
+                    })
+                };
+                if let Some((clip, mode)) = paste {
+                    self.word_edit(cx, move |document| {
+                        let caret = document.paste_as(&clip, mode)?;
+                        document.place_caret(caret.0, caret.1);
+                        Ok(())
+                    });
+                } else {
+                    // Lines become paragraphs, as they were when copied out.
+                    self.word_edit(cx, move |document| document.paste(&text));
+                }
             }
             // Excel's clipboard text fills cells from the selection's
             // top-left, or tiles over it; a copy made here pastes its
