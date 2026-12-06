@@ -1,6 +1,8 @@
 use super::{blend, fixed_edge, pixel_bounds, Sample, MAX_COORDINATE, MIN_PIXELS};
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Point, Rect, Transform};
 
+const STRIP_COLUMNS: usize = 16;
+
 struct Column {
     source_x: f32,
     source_y: f32,
@@ -94,55 +96,61 @@ pub(super) fn draw(
             }
         })
         .collect();
-    let first_x = columns[0].source_x;
-    let last_x = columns[columns.len() - 1].source_x;
     let source_pixels = source.data().as_chunks::<4>().0;
     let destination = destination.data_mut().as_chunks_mut::<4>().0;
-    for row in top..bottom {
-        let source_x = (row as f32 + 0.5) * inverse.kx + inverse.tx;
-        let source_y = source_y_at_row(row);
-        let initial = first_x + source_x;
-        let shared_x = (initial == last_x + source_x).then(|| Sample::new(initial, source_width));
-        let start = width * row + left;
-        let end = start + columns.len();
-        let clip = mask.map(|mask| &mask.data()[start..end]);
-        let outline = outline.as_ref().map(|mask| &mask.data()[start..end]);
-        for (index, (column, target)) in
-            columns.iter().zip(&mut destination[start..end]).enumerate()
-        {
-            if outline.is_some_and(|outline| outline[index] == 0) {
-                continue;
+    // Short destination strips keep nearby source rows in cache. Their
+    // shorter span also lets more rows reuse a single source x sample.
+    for (strip, columns) in columns.chunks(STRIP_COLUMNS).enumerate() {
+        let first_x = columns[0].source_x;
+        let last_x = columns[columns.len() - 1].source_x;
+        let strip_left = left + strip * STRIP_COLUMNS;
+        for row in top..bottom {
+            let source_x = (row as f32 + 0.5) * inverse.kx + inverse.tx;
+            let source_y = source_y_at_row(row);
+            let initial = first_x + source_x;
+            let shared_x =
+                (initial == last_x + source_x).then(|| Sample::new(initial, source_width));
+            let start = width * row + strip_left;
+            let end = start + columns.len();
+            let clip = mask.map(|mask| &mask.data()[start..end]);
+            let outline = outline.as_ref().map(|mask| &mask.data()[start..end]);
+            for (index, (column, target)) in
+                columns.iter().zip(&mut destination[start..end]).enumerate()
+            {
+                if outline.is_some_and(|outline| outline[index] == 0) {
+                    continue;
+                }
+                let coverage = clip.map_or(1.0, |clip| f32::from(clip[index]) / 255.0);
+                if coverage == 0.0 {
+                    continue;
+                }
+                let horizontal = shared_x
+                    .unwrap_or_else(|| Sample::new(column.source_x + source_x, source_width));
+                let vertical = column
+                    .shared_y
+                    .unwrap_or_else(|| Sample::new(column.source_y + source_y, source_height));
+                let [left, right] = horizontal.indices;
+                let [upper, lower] = vertical.indices.map(|row| row * source_width as usize);
+                let [left_weight, right_weight] = horizontal.weights;
+                let [top_weight, bottom_weight] = vertical.weights;
+                blend(
+                    target,
+                    [
+                        source_pixels[upper + left],
+                        source_pixels[upper + right],
+                        source_pixels[lower + left],
+                        source_pixels[lower + right],
+                    ],
+                    [
+                        left_weight * top_weight,
+                        right_weight * top_weight,
+                        left_weight * bottom_weight,
+                        right_weight * bottom_weight,
+                    ],
+                    opacity,
+                    coverage,
+                );
             }
-            let coverage = clip.map_or(1.0, |clip| f32::from(clip[index]) / 255.0);
-            if coverage == 0.0 {
-                continue;
-            }
-            let horizontal =
-                shared_x.unwrap_or_else(|| Sample::new(column.source_x + source_x, source_width));
-            let vertical = column
-                .shared_y
-                .unwrap_or_else(|| Sample::new(column.source_y + source_y, source_height));
-            let [left, right] = horizontal.indices;
-            let [upper, lower] = vertical.indices.map(|row| row * source_width as usize);
-            let [left_weight, right_weight] = horizontal.weights;
-            let [top_weight, bottom_weight] = vertical.weights;
-            blend(
-                target,
-                [
-                    source_pixels[upper + left],
-                    source_pixels[upper + right],
-                    source_pixels[lower + left],
-                    source_pixels[lower + right],
-                ],
-                [
-                    left_weight * top_weight,
-                    right_weight * top_weight,
-                    left_weight * bottom_weight,
-                    right_weight * bottom_weight,
-                ],
-                opacity,
-                coverage,
-            );
         }
     }
     true
