@@ -1,5 +1,7 @@
 use tiny_skia::{Mask, Pixmap, Transform};
 
+mod quarter_turn;
+
 // Larger surfaces use tiny-skia's tiled rasterizer, which rebases each tile's
 // transform. Keep this path within the untiled rasterizer's coordinate range.
 const MAX_COORDINATE: f32 = 8191.0;
@@ -16,14 +18,16 @@ pub(super) fn draw(
     opacity: f32,
     mask: Option<&Mask>,
 ) -> bool {
-    if transform.has_skew()
-        || transform.sx <= 0.0
-        || transform.sy <= 0.0
-        || (transform.sx == 1.0 && transform.sy == 1.0)
-        || destination.width() as f32 > MAX_COORDINATE
+    if destination.width() as f32 > MAX_COORDINATE
         || destination.height() as f32 > MAX_COORDINATE
         || !(0.0..=1.0).contains(&opacity)
     {
+        return false;
+    }
+    if transform.has_skew() {
+        return quarter_turn::draw(destination, source, transform, opacity, mask);
+    }
+    if transform.sx <= 0.0 || transform.sy <= 0.0 || (transform.sx == 1.0 && transform.sy == 1.0) {
         return false;
     }
     let width = destination.width() as usize;
@@ -38,12 +42,7 @@ pub(super) fn draw(
         return false;
     }
     // The non-antialiased pixmap outline uses 26.6 fixed-point coordinates.
-    let pixel_edge =
-        |edge: f32, limit: usize| ((((edge * 64.0) as i32 + 32) >> 6).max(0) as usize).min(limit);
-    let left = pixel_edge(edges[0], width);
-    let top = pixel_edge(edges[1], height);
-    let right = pixel_edge(edges[2], width);
-    let bottom = pixel_edge(edges[3], height);
+    let [left, top, right, bottom] = pixel_bounds(edges.map(fixed_edge), width, height);
     if (right - left) * (bottom - top) < MIN_PIXELS {
         return false;
     }
@@ -93,6 +92,21 @@ pub(super) fn draw(
     true
 }
 
+fn fixed_edge(edge: f32) -> i32 {
+    (edge * 64.0) as i32
+}
+
+fn pixel_bounds(edges: [i32; 4], width: usize, height: usize) -> [usize; 4] {
+    let pixel_edge = |edge: i32, limit: usize| (((edge + 32) >> 6).max(0) as usize).min(limit);
+    [
+        pixel_edge(edges[0], width),
+        pixel_edge(edges[1], height),
+        pixel_edge(edges[2], width),
+        pixel_edge(edges[3], height),
+    ]
+}
+
+#[derive(Clone, Copy)]
 struct Sample {
     indices: [usize; 2],
     weights: [f32; 2],
@@ -100,7 +114,10 @@ struct Sample {
 
 impl Sample {
     fn at(pixel: usize, scale: f32, offset: f32, extent: u32) -> Self {
-        let position = (pixel as f32 + 0.5) * scale + offset;
+        Self::new((pixel as f32 + 0.5) * scale + offset, extent)
+    }
+
+    fn new(position: f32, extent: u32) -> Self {
         let centered = position + 0.5;
         let fraction = centered - centered.floor();
         let first = position - 0.5;

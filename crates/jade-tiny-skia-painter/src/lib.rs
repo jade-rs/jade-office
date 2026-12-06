@@ -4228,7 +4228,7 @@ mod tests {
     }
 
     #[test]
-    fn axis_aligned_bilinear_resize_matches_tiny_skia() {
+    fn axis_and_quarter_turn_bilinear_resize_matches_tiny_skia() {
         let mut seed = 0x7963_3c89_8e39_f08d;
         let mut texture = |width, height| {
             let mut pixmap = Pixmap::new(width, height).unwrap();
@@ -4253,6 +4253,9 @@ mod tests {
             Transform::from_row(1.7, 0.0, 0.0, 1.11, -3.51, 16.5),
             Transform::from_row(0.85, 0.0, 0.0, 1.3, 93.5, -0.49),
             Transform::from_row(0.75, 0.0, 0.0, 0.875, 4.0, 8.0),
+            Transform::from_row(0.0, 1.11, -1.7, 0.0, 145.25, 12.498),
+            Transform::from_row(0.0, -1.0, 0.85, 0.0, 16.0, 100.0),
+            Transform::from_row(3.8e-9, -1.02, 1.34, 3.8e-9, -1.5258789e-5, 80.5),
         ] {
             for opacity in [0.41, 1.0] {
                 for mask in [None, Some(&mask)] {
