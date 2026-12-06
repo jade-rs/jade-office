@@ -1,4 +1,4 @@
-use super::{blend, fixed_edge, pixel_bounds, Sample, MAX_COORDINATE, MIN_PIXELS};
+use super::{MAX_COORDINATE, MIN_PIXELS, Sample, blend, fixed_edge, pixel_bounds};
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Point, Rect, Transform};
 
 const STRIP_COLUMNS: usize = 16;
@@ -23,6 +23,46 @@ struct Column {
 /// rotation matrix, so only share a coordinate if both ends of its row or
 /// column round to the same value. The intervening values are monotone.
 pub(super) fn draw(
+    destination: &mut Pixmap,
+    source: &Pixmap,
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&Mask>,
+) -> bool {
+    if opacity == 1.0 && mostly_uniform(source) {
+        draw_in::<true>(destination, source, transform, opacity, mask)
+    } else {
+        draw_in::<false>(destination, source, transform, opacity, mask)
+    }
+}
+
+/// Sample a grid before enabling the per-pixel shortcut on a source image.
+fn mostly_uniform(source: &Pixmap) -> bool {
+    let width = source.width() as usize;
+    let height = source.height() as usize;
+    if width < 16 || height < 16 {
+        return false;
+    }
+    let dx = (width - 2) / 8;
+    let dy = (height - 2) / 8;
+    let pixels = source.data().as_chunks::<4>().0;
+    let mut uniform = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            let i = y * dy * width + x * dx;
+            let first = pixels[i];
+            uniform += usize::from(
+                first[3] == 255
+                    && first == pixels[i + 1]
+                    && first == pixels[i + width]
+                    && first == pixels[i + width + 1],
+            );
+        }
+    }
+    uniform >= 48
+}
+
+fn draw_in<const UNIFORM: bool>(
     destination: &mut Pixmap,
     source: &Pixmap,
     transform: Transform,
@@ -143,14 +183,27 @@ pub(super) fn draw(
                 let [upper, lower] = vertical.indices.map(|row| row * source_width as usize);
                 let [left_weight, right_weight] = horizontal.weights;
                 let [top_weight, bottom_weight] = vertical.weights;
+                let pixels = [
+                    source_pixels[upper + left],
+                    source_pixels[upper + right],
+                    source_pixels[lower + left],
+                    source_pixels[lower + right],
+                ];
+                // Equal opaque samples with full coverage round to the same
+                // bytes. Interpolation error is far below half a byte.
+                if UNIFORM
+                    && coverage == 1.0
+                    && pixels[0][3] == 255
+                    && pixels[0] == pixels[1]
+                    && pixels[0] == pixels[2]
+                    && pixels[0] == pixels[3]
+                {
+                    *target = pixels[0];
+                    continue;
+                }
                 blend(
                     target,
-                    [
-                        source_pixels[upper + left],
-                        source_pixels[upper + right],
-                        source_pixels[lower + left],
-                        source_pixels[lower + right],
-                    ],
+                    pixels,
                     [
                         left_weight * top_weight,
                         right_weight * top_weight,
