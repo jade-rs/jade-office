@@ -3,6 +3,16 @@ use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Point, Rect, Transform};
 
 const STRIP_COLUMNS: usize = 16;
 
+static COVERAGE: [f32; 256] = {
+    let mut coverage = [0.; 256];
+    let mut byte = 0;
+    while byte < coverage.len() {
+        coverage[byte] = byte as f32 / 255.;
+        byte += 1;
+    }
+    coverage
+};
+
 struct Column {
     source_x: f32,
     source_y: f32,
@@ -120,7 +130,7 @@ pub(super) fn draw(
                 if outline.is_some_and(|outline| outline[index] == 0) {
                     continue;
                 }
-                let coverage = clip.map_or(1.0, |clip| f32::from(clip[index]) / 255.0);
+                let coverage = clip.map_or(1.0, |clip| COVERAGE[usize::from(clip[index])]);
                 if coverage == 0.0 {
                     continue;
                 }
