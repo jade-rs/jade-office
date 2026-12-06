@@ -45,6 +45,8 @@ use tiny_skia::{
 };
 
 mod axis_bilinear;
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod glyph_blend;
 
 // ---- fonts ------------------------------------------------------------------
 
@@ -2224,6 +2226,11 @@ impl TinySkiaPainter {
             match (edges, mask) {
                 // The usual case, kept free of per-pixel checks.
                 (None, None) => {
+                    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+                    let (alphas, pixels) = {
+                        let blended = glyph_blend::blend_rows(pixels, alphas, source);
+                        (&alphas[blended..], &mut pixels[blended..])
+                    };
                     for (&alpha, pixel) in alphas.iter().zip(pixels.iter_mut()) {
                         if alpha != 0 {
                             blend(pixel, alpha);
