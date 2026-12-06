@@ -44,6 +44,8 @@ use tiny_skia::{
     Pixmap, PixmapPaint, Rect, Stroke, StrokeDash, Transform,
 };
 
+mod axis_bilinear;
+
 // ---- fonts ------------------------------------------------------------------
 
 struct Face {
@@ -1555,12 +1557,14 @@ impl TinySkiaPainter {
             },
             (Some(clip), None) => Some(clip.whole_mask()),
         };
-        let paint = PixmapPaint {
-            opacity: state.global_alpha,
-            blend_mode: BlendMode::SourceOver,
-            quality: tiny_skia::FilterQuality::Bilinear,
-        };
-        pixmap.draw_pixmap(0, 0, image.as_ref().as_ref(), &paint, transform, mask);
+        if !axis_bilinear::draw(&mut pixmap, &image, transform, state.global_alpha, mask) {
+            let paint = PixmapPaint {
+                opacity: state.global_alpha,
+                blend_mode: BlendMode::SourceOver,
+                quality: tiny_skia::FilterQuality::Bilinear,
+            };
+            pixmap.draw_pixmap(0, 0, image.as_ref().as_ref(), &paint, transform, mask);
+        }
         drop(pixmap);
         if let Some(bounds) = image_bounds {
             self.note_damage(bounds, clip);
@@ -4221,6 +4225,60 @@ mod tests {
         let mut pixmap = Pixmap::new(4, 4).unwrap();
         pixmap.fill(Color::from_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]));
         pixmap.encode_png().unwrap()
+    }
+
+    #[test]
+    fn axis_aligned_bilinear_resize_matches_tiny_skia() {
+        let mut seed = 0x7963_3c89_8e39_f08d;
+        let mut texture = |width, height| {
+            let mut pixmap = Pixmap::new(width, height).unwrap();
+            for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
+                let alpha = noise(&mut seed);
+                *pixel = [
+                    noise(&mut seed).min(alpha),
+                    noise(&mut seed).min(alpha),
+                    noise(&mut seed).min(alpha),
+                    alpha,
+                ];
+            }
+            pixmap
+        };
+        let source = texture(81, 91);
+        let background = texture(160, 160);
+        let mut mask = Mask::new(background.width(), background.height()).unwrap();
+        for coverage in mask.data_mut() {
+            *coverage = noise(&mut seed);
+        }
+        for transform in [
+            Transform::from_row(1.7, 0.0, 0.0, 1.11, -3.51, 16.5),
+            Transform::from_row(0.85, 0.0, 0.0, 1.3, 93.5, -0.49),
+            Transform::from_row(0.75, 0.0, 0.0, 0.875, 4.0, 8.0),
+        ] {
+            for opacity in [0.41, 1.0] {
+                for mask in [None, Some(&mask)] {
+                    let mut expected = background.clone();
+                    let paint = PixmapPaint {
+                        opacity,
+                        quality: tiny_skia::FilterQuality::Bilinear,
+                        ..PixmapPaint::default()
+                    };
+                    expected.draw_pixmap(0, 0, source.as_ref(), &paint, transform, mask);
+                    let mut actual = background.clone();
+                    assert!(axis_bilinear::draw(
+                        &mut actual,
+                        &source,
+                        transform,
+                        opacity,
+                        mask
+                    ));
+                    assert!(
+                        actual.data() == expected.data(),
+                        "transform {transform:?}, opacity {opacity}, mask {}",
+                        mask.is_some()
+                    );
+                }
+            }
+        }
     }
 
     fn draw_whole(painter: &TinySkiaPainter, key: &str, bytes: &[u8]) {
