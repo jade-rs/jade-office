@@ -23,6 +23,7 @@ jade-docx-headless-api = { path = "../../jade-core/crates/jade-docx-headless-api
 jade-selection = { path = "../../jade-core/crates/jade-selection" }
 # The shaping measurer (rustybuzz) the native docx host measures with.
 jade-docx-layout = { path = "../../jade-core/crates/jade-docx-layout", features = ["native-shaping"] }
+base64 = "0.22"
 futures = "0.3"
 # The PDF of the pages (`pdf.rs`): their pixels, Flate-compressed.
 flate2 = "1"
