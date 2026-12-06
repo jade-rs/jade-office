@@ -21,6 +21,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use jade_docx_editor::canvas_renderer::{CanvasRenderer, FullLayoutDebugSnapshot};
 use jade_docx_editor::render_host::{CanvasRenderHost, ImageCropMapping};
 use jade_docx_editor::word_document::WordDocument;
@@ -509,6 +510,10 @@ fn data_uri_hash(data_uri: &str) -> u64 {
 /// The bytes behind a base64 `data:` URI; `None` for anything else.
 fn decode_data_uri(data_uri: &str) -> Option<Vec<u8>> {
     let (_, payload) = data_uri.split_once("base64,")?;
+    if let Ok(bytes) = STANDARD.decode(payload) {
+        return Some(bytes);
+    }
+    // Keep accepting line-broken and unpadded data from existing documents.
     let mut out = Vec::with_capacity(payload.len() * 3 / 4);
     let (mut buffer, mut bits) = (0u32, 0u32);
     for byte in payload.bytes() {
@@ -754,6 +759,12 @@ mod tests {
             b"Man"
         );
         assert_eq!(decode_data_uri("data:image/png;base64,TQ==").unwrap(), b"M");
+        assert_eq!(decode_data_uri("data:image/png;base64,TWE").unwrap(), b"Ma");
+        assert_eq!(
+            decode_data_uri("data:image/png;base64,TW\r\nFu").unwrap(),
+            b"Man"
+        );
+        assert!(decode_data_uri("data:image/png;base64,TQ!").is_none());
         assert!(decode_data_uri("data:image/png,%89PNG").is_none());
     }
 }

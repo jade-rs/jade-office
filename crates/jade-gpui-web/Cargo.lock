@@ -2804,6 +2804,7 @@ dependencies = [
 name = "jade-web"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "console_error_panic_hook",
  "flate2",
  "fontdb",
