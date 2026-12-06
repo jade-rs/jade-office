@@ -2852,6 +2852,8 @@ dependencies = [
  "ryu",
  "serde",
  "statrs",
+ "unicode-normalization",
+ "unicode-script",
  "wasm-bindgen",
 ]
 
