@@ -1,5 +1,17 @@
-use super::{blend, fixed_edge, pixel_bounds, Sample, MAX_COORDINATE, MIN_PIXELS};
+use super::{MAX_COORDINATE, MIN_PIXELS, Sample, blend, fixed_edge, pixel_bounds};
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Point, Rect, Transform};
+
+const STRIP_COLUMNS: usize = 16;
+
+static COVERAGE: [f32; 256] = {
+    let mut coverage = [0.; 256];
+    let mut byte = 0;
+    while byte < coverage.len() {
+        coverage[byte] = byte as f32 / 255.;
+        byte += 1;
+    }
+    coverage
+};
 
 struct Column {
     source_x: f32,
@@ -11,6 +23,46 @@ struct Column {
 /// rotation matrix, so only share a coordinate if both ends of its row or
 /// column round to the same value. The intervening values are monotone.
 pub(super) fn draw(
+    destination: &mut Pixmap,
+    source: &Pixmap,
+    transform: Transform,
+    opacity: f32,
+    mask: Option<&Mask>,
+) -> bool {
+    if opacity == 1.0 && mostly_uniform(source) {
+        draw_in::<true>(destination, source, transform, opacity, mask)
+    } else {
+        draw_in::<false>(destination, source, transform, opacity, mask)
+    }
+}
+
+/// Sample a grid before enabling the per-pixel shortcut on a source image.
+fn mostly_uniform(source: &Pixmap) -> bool {
+    let width = source.width() as usize;
+    let height = source.height() as usize;
+    if width < 16 || height < 16 {
+        return false;
+    }
+    let dx = (width - 2) / 8;
+    let dy = (height - 2) / 8;
+    let pixels = source.data().as_chunks::<4>().0;
+    let mut uniform = 0;
+    for y in 0..8 {
+        for x in 0..8 {
+            let i = y * dy * width + x * dx;
+            let first = pixels[i];
+            uniform += usize::from(
+                first[3] == 255
+                    && first == pixels[i + 1]
+                    && first == pixels[i + width]
+                    && first == pixels[i + width + 1],
+            );
+        }
+    }
+    uniform >= 48
+}
+
+fn draw_in<const UNIFORM: bool>(
     destination: &mut Pixmap,
     source: &Pixmap,
     transform: Transform,
@@ -94,55 +146,74 @@ pub(super) fn draw(
             }
         })
         .collect();
-    let first_x = columns[0].source_x;
-    let last_x = columns[columns.len() - 1].source_x;
     let source_pixels = source.data().as_chunks::<4>().0;
     let destination = destination.data_mut().as_chunks_mut::<4>().0;
-    for row in top..bottom {
-        let source_x = (row as f32 + 0.5) * inverse.kx + inverse.tx;
-        let source_y = source_y_at_row(row);
-        let initial = first_x + source_x;
-        let shared_x = (initial == last_x + source_x).then(|| Sample::new(initial, source_width));
-        let start = width * row + left;
-        let end = start + columns.len();
-        let clip = mask.map(|mask| &mask.data()[start..end]);
-        let outline = outline.as_ref().map(|mask| &mask.data()[start..end]);
-        for (index, (column, target)) in
-            columns.iter().zip(&mut destination[start..end]).enumerate()
-        {
-            if outline.is_some_and(|outline| outline[index] == 0) {
-                continue;
-            }
-            let coverage = clip.map_or(1.0, |clip| f32::from(clip[index]) / 255.0);
-            if coverage == 0.0 {
-                continue;
-            }
-            let horizontal =
-                shared_x.unwrap_or_else(|| Sample::new(column.source_x + source_x, source_width));
-            let vertical = column
-                .shared_y
-                .unwrap_or_else(|| Sample::new(column.source_y + source_y, source_height));
-            let [left, right] = horizontal.indices;
-            let [upper, lower] = vertical.indices.map(|row| row * source_width as usize);
-            let [left_weight, right_weight] = horizontal.weights;
-            let [top_weight, bottom_weight] = vertical.weights;
-            blend(
-                target,
-                [
+    // Short destination strips keep nearby source rows in cache. Their
+    // shorter span also lets more rows reuse a single source x sample.
+    for (strip, columns) in columns.chunks(STRIP_COLUMNS).enumerate() {
+        let first_x = columns[0].source_x;
+        let last_x = columns[columns.len() - 1].source_x;
+        let strip_left = left + strip * STRIP_COLUMNS;
+        for row in top..bottom {
+            let source_x = (row as f32 + 0.5) * inverse.kx + inverse.tx;
+            let source_y = source_y_at_row(row);
+            let initial = first_x + source_x;
+            let shared_x =
+                (initial == last_x + source_x).then(|| Sample::new(initial, source_width));
+            let start = width * row + strip_left;
+            let end = start + columns.len();
+            let clip = mask.map(|mask| &mask.data()[start..end]);
+            let outline = outline.as_ref().map(|mask| &mask.data()[start..end]);
+            for (index, (column, target)) in
+                columns.iter().zip(&mut destination[start..end]).enumerate()
+            {
+                if outline.is_some_and(|outline| outline[index] == 0) {
+                    continue;
+                }
+                let coverage = clip.map_or(1.0, |clip| COVERAGE[usize::from(clip[index])]);
+                if coverage == 0.0 {
+                    continue;
+                }
+                let horizontal = shared_x
+                    .unwrap_or_else(|| Sample::new(column.source_x + source_x, source_width));
+                let vertical = column
+                    .shared_y
+                    .unwrap_or_else(|| Sample::new(column.source_y + source_y, source_height));
+                let [left, right] = horizontal.indices;
+                let [upper, lower] = vertical.indices.map(|row| row * source_width as usize);
+                let [left_weight, right_weight] = horizontal.weights;
+                let [top_weight, bottom_weight] = vertical.weights;
+                let pixels = [
                     source_pixels[upper + left],
                     source_pixels[upper + right],
                     source_pixels[lower + left],
                     source_pixels[lower + right],
-                ],
-                [
-                    left_weight * top_weight,
-                    right_weight * top_weight,
-                    left_weight * bottom_weight,
-                    right_weight * bottom_weight,
-                ],
-                opacity,
-                coverage,
-            );
+                ];
+                // Equal opaque samples with full coverage round to the same
+                // bytes. Interpolation error is far below half a byte.
+                if UNIFORM
+                    && coverage == 1.0
+                    && pixels[0][3] == 255
+                    && pixels[0] == pixels[1]
+                    && pixels[0] == pixels[2]
+                    && pixels[0] == pixels[3]
+                {
+                    *target = pixels[0];
+                    continue;
+                }
+                blend(
+                    target,
+                    pixels,
+                    [
+                        left_weight * top_weight,
+                        right_weight * top_weight,
+                        left_weight * bottom_weight,
+                        right_weight * bottom_weight,
+                    ],
+                    opacity,
+                    coverage,
+                );
+            }
         }
     }
     true
