@@ -78,7 +78,10 @@ fn entities_fragments_and_office_markup() {
          &#x3042;&#12356;&nbsp;end<o:p></o:p></p><script>alert(1)</script>\
          <table><tr><td>a</td><td>b</td></tr></table><!--EndFragment-->after</body></html>",
     );
-    assert_eq!(texts(&clip), ["A & B <C> あい\u{a0}end", "a\tb"]);
+    assert_eq!(texts(&clip), ["A & B <C> あい\u{a0}end", "a", "b"]);
+    assert_eq!(clip.tables.len(), 1);
+    let table = &clip.tables[0];
+    assert_eq!((table.first, table.cells, table.columns), (1, 2, 2));
 }
 
 #[test]
