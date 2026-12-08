@@ -21,20 +21,20 @@ jade-tiny-skia-painter = { path = "../jade-tiny-skia-painter" }
 # The dark-paper colour mapping, for what the view draws over the pages.
 jade-painter = { path = "../../jade-core/crates/jade-painter" }
 image = { version = "0.25.1", default-features = false }
-gpui = { package = "gpui-pre", version = "=0.3.9", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.16", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # Single-threaded: the multithreaded default needs nightly (`wasm_thread`)
 # and cross-origin isolation headers on the page.
-gpui_web = { package = "gpui-pre-web", version = "=0.3.9", default-features = false }
-wasm-bindgen = "=0.2.128"
+gpui_web = { package = "gpui-pre-web", version = "=0.3.16", default-features = false }
+wasm-bindgen = "=0.2.130"
 console_error_panic_hook = "0.1"
 futures = "0.3"
 js-sys = "0.3"
 # The asynchronous Clipboard API's promises (形式を選択して貼り付け).
-wasm-bindgen-futures = "=0.4.78"
+wasm-bindgen-futures = "=0.4.80"
 
-# gpui-pre-web 0.3.9 leaves the browser's IME textarea at (0, 0).
+# gpui-pre-web 0.3.16 leaves the browser's IME textarea at (0, 0).
 # Keep the platform fix local until an upstream release includes it.
 [patch.crates-io]
 gpui-pre-web = { path = "../../vendor/gpui-pre-web" }
