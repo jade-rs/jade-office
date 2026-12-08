@@ -1,8 +1,7 @@
-# gpui-pre (a snapshot of Zed's gpui) uses `std::hint::cold_path`, stable only
-# in newer releases than the repository's pinned toolchain. Pinned here, for
-# this crate alone, so the native app keeps its own.
+# gpui-pre uses newer standard-library APIs, including str::trim_prefix.
+# Pin the web shell to the stable toolchain required by this snapshot.
 [toolchain]
-channel = "1.99.0"
+channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]

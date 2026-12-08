@@ -64,7 +64,7 @@ npm install --prefix /tmp/jade-ime-test playwright
 NODE_PATH=/tmp/jade-ime-test/node_modules node scripts/test-web-ime.cjs
 ```
 
-The browser platform is patched locally in `vendor/gpui-pre-web`: version 0.3.9
+The browser platform is patched locally in `vendor/gpui-pre-web`: version 0.3.16
 leaves its IME position hook empty. The patch positions the hidden textarea and
 scrolls its native caret past mirrored context without resetting composition.
 

@@ -224,7 +224,7 @@ impl DocumentView {
         });
         super::lay_out_pages(div().id(id), arrangement, surfaces.collect())
             .track_scroll(&pane.scroll)
-            .on_scroll_wheel(cx.listener(|_view, _event, _window, cx| cx.notify()))
+            .on_scroll(cx.listener(|_view, _event, _window, cx| cx.notify()))
     }
 
     /// 分割's second pane, over the view's own, while it is on.
