@@ -4985,7 +4985,7 @@ impl DocView {
                 .max_h(px(max_height))
                 .overflow_y_scroll()
                 .occlude()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .py_1()
                 .rounded_md()
                 .border_1()
