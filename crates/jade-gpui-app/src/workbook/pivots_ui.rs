@@ -616,7 +616,13 @@ impl View {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .map(|element| {
+                #[cfg(target_arch = "wasm32")]
+                let element = element.on_scroll(|_, _, cx| cx.stop_propagation());
+                #[cfg(not(target_arch = "wasm32"))]
+                let element = element.on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+                element
+            })
             .child(
                 div()
                     .w(px(self.pivot_body_width()))
