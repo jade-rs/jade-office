@@ -3655,7 +3655,7 @@ impl DocView {
                             .flex_1()
                             .min_h_0()
                             .track_scroll(scroll)
-                            .on_scroll_wheel(cx.listener(|_view, _event, _window, cx| cx.notify())),
+                            .on_scroll(cx.listener(|_view, _event, _window, cx| cx.notify())),
                     )
                     .children(focus_bar),
             )

@@ -202,36 +202,44 @@ pub fn run(
         .with_assets(assets::Assets)
         .run_embedded(move |cx: &mut App| {
             cx.text_system().add_fonts(vec![Cow::Owned(regular)]).ok();
-            let window = cx.open_window(WindowOptions::default(), |_window, cx| {
+            let window = cx.open_window(WindowOptions::default(), move |_window, cx| {
                 cx.new(|cx| Workspace::new(samples, fonts, host, cx))
             });
-            let Ok(window) = window else {
-                return;
-            };
-            window
-                .update(cx, |workspace, window, cx| {
-                    // Repaint when the page flips `prefers-color-scheme`.
-                    cx.observe_window_appearance(window, |_, window, cx| {
-                        if palette::follow(window.appearance()) {
-                            cx.notify();
-                        }
-                    })
-                    .detach();
-                    // Every file the page hands over becomes a tab.
-                    cx.spawn_in(window, async move |workspace, cx| {
-                        while let Some((name, bytes)) = incoming.next().await {
-                            let opened = workspace.update_in(cx, |workspace, window, cx| {
-                                workspace.open(SharedString::from(name), Rc::new(bytes), window, cx)
-                            });
-                            if opened.is_err() {
-                                break;
+            cx.spawn(async move |cx| {
+                let Ok(window) = window.await else {
+                    return;
+                };
+                window
+                    .update(cx, |workspace, window, cx| {
+                        // Repaint when the page flips `prefers-color-scheme`.
+                        cx.observe_window_appearance(window, |_, window, cx| {
+                            if palette::follow(window.appearance()) {
+                                cx.notify();
                             }
-                        }
+                        })
+                        .detach();
+                        // Every file the page hands over becomes a tab.
+                        cx.spawn_in(window, async move |workspace, cx| {
+                            while let Some((name, bytes)) = incoming.next().await {
+                                let opened = workspace.update_in(cx, |workspace, window, cx| {
+                                    workspace.open(
+                                        SharedString::from(name),
+                                        Rc::new(bytes),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                if opened.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        window.focus(&workspace.focus_handle(cx), cx)
                     })
-                    .detach();
-                    window.focus(&workspace.focus_handle(cx), cx)
-                })
-                .ok();
+                    .ok();
+            })
+            .detach();
         });
     // The page's event loop drives the app from here; it lives as long as
     // the page does.

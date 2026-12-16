@@ -1,4 +1,4 @@
-use super::{MAX_COORDINATE, MIN_PIXELS, Sample, blend, fixed_edge, pixel_bounds};
+use super::{blend, fixed_edge, pixel_bounds, Sample, MAX_COORDINATE, MIN_PIXELS};
 use tiny_skia::{FillRule, Mask, PathBuilder, Pixmap, Point, Rect, Transform};
 
 const STRIP_COLUMNS: usize = 16;
