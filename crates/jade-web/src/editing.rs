@@ -417,8 +417,8 @@ impl EditableDocument {
             .ok_or_else(|| "the document has no main part".to_string())?
             .clone();
         renderer.set_visible_page_range(drawn_pages(resident, None));
-        let rendered = renderer.render_with_numbering(
-            &document,
+        let rendered = renderer.render_with_numbering_rc(
+            document,
             options,
             word_document.numbering_part.as_ref(),
             word_document.header_lines.as_deref(),
@@ -491,8 +491,8 @@ impl EditableDocument {
         self.pass_covers_whole_document.set(true);
         self.renderer
             .set_visible_page_range(Some((first + 1)..=(last + 1)));
-        let rendered = self.renderer.render_with_numbering(
-            &document,
+        let rendered = self.renderer.render_with_numbering_rc(
+            document,
             &self.options,
             self.word_document.numbering_part.as_ref(),
             self.word_document.header_lines.as_deref(),
@@ -2284,8 +2284,8 @@ impl EditableDocument {
         self.pass_covers_whole_document.set(true);
         let drawn = drawn_pages(&self.resident.borrow(), None);
         self.renderer.set_visible_page_range(drawn);
-        let rendered = self.renderer.render_with_numbering(
-            &document,
+        let rendered = self.renderer.render_with_numbering_rc(
+            document,
             &self.options,
             self.word_document.numbering_part.as_ref(),
             self.word_document.header_lines.as_deref(),

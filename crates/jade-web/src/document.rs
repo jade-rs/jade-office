@@ -700,8 +700,8 @@ fn lay_out(
     renderer.set_use_selection_overlay(false);
     renderer.mark_full_repaint();
     renderer
-        .render_with_numbering(
-            &document,
+        .render_with_numbering_rc(
+            document,
             &options,
             word_document.numbering_part.as_ref(),
             word_document.header_lines.as_deref(),
