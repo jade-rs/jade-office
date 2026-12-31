@@ -1219,6 +1219,55 @@ pub struct TinySkiaPainter {
     inner: Rc<Inner>,
 }
 
+/// Pixel fingerprints for eight horizontal bands of a retained tile.
+/// Rebuild when the surface size or the tile bounds change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileFingerprint {
+    start: u32,
+    end: u32,
+    bands: [u64; 8],
+}
+
+impl TileFingerprint {
+    /// Read the whole tile once.
+    pub fn new(painter: &TinySkiaPainter, rows: std::ops::Range<u32>) -> Self {
+        Self {
+            start: rows.start,
+            end: rows.end,
+            bands: [0; 8],
+        }
+        .updated(painter, rows)
+    }
+
+    /// Re-read only bands intersecting the damage since the previous read.
+    pub fn updated(self, painter: &TinySkiaPainter, damage: std::ops::Range<u32>) -> Self {
+        self.update_bands(damage, |rows| painter.rows_fingerprint(rows))
+    }
+
+    fn update_bands(
+        mut self,
+        damage: std::ops::Range<u32>,
+        mut read: impl FnMut(std::ops::Range<u32>) -> u64,
+    ) -> Self {
+        let height = self
+            .end
+            .saturating_sub(self.start)
+            .div_ceil(self.bands.len() as u32);
+        let mut start = self.start;
+        for band in &mut self.bands {
+            if start >= self.end || start >= damage.end {
+                break;
+            }
+            let end = start.saturating_add(height).min(self.end);
+            if end > damage.start {
+                *band = read(start..end);
+            }
+            start = end;
+        }
+        self
+    }
+}
+
 impl TinySkiaPainter {
     /// A `width` × `height` surface filled with opaque white, as the Skia
     /// backend starts.
@@ -4499,6 +4548,29 @@ mod tests {
         assert_eq!(pixel(&painter, 5, 5), [255, 255, 255, 255]);
         // The fill colour was restored to black with the rest of the state.
         assert_eq!(pixel(&painter, 32, 32), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn tile_fingerprints_follow_damage_across_bands_and_tiles() {
+        let painter = TinySkiaPainter::new(100, 147, fonts()).unwrap();
+        let mut first = TileFingerprint::new(&painter, 0..128);
+        let mut last = TileFingerprint::new(&painter, 128..147);
+        let mut reads = Vec::new();
+        first.update_bands(19..31, |rows| {
+            reads.push(rows);
+            0
+        });
+        assert_eq!(reads, vec![16..32]);
+        for y in [20.0, 30.0, 124.0, 141.0] {
+            painter.fill_rect(10.0, y, 30.0, 10.0);
+            let damage = painter.take_damaged_rows().unwrap();
+            first = first.updated(&painter, damage.clone());
+            last = last.updated(&painter, damage.clone());
+            assert_eq!(first, TileFingerprint::new(&painter, 0..128));
+            assert_eq!(last, TileFingerprint::new(&painter, 128..147));
+            assert_eq!(first.updated(&painter, damage.clone()), first);
+            assert_eq!(last.updated(&painter, damage), last);
+        }
     }
 
     /// What is drawn is reported as damaged rows, once; what the clip hides
