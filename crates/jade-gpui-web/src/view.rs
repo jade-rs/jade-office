@@ -21,7 +21,7 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, RenderImage, ScrollHandle,
     SharedString, UTF16Selection, Window,
 };
-use jade_tiny_skia_painter::TinySkiaPainter;
+use jade_tiny_skia_painter::{TileFingerprint, TinySkiaPainter};
 use jade_web::deck::{DragMode, ShapeDrag, TableChange, TextTarget};
 use jade_web::sheet::CellRef;
 use jade_web::text::{byte_to_utf16, utf16_to_byte, TextEdit};
@@ -227,8 +227,8 @@ const RESIDENT_PAGES: usize = 8;
 /// A Word page's pixels, as a column of tiles.
 struct PageImage {
     tiles: Vec<Arc<RenderImage>>,
-    /// Each tile's [`TinySkiaPainter::rows_fingerprint`] when it was read.
-    fingerprints: Vec<u64>,
+    /// Per-band fingerprints of the pixels retained in each tile.
+    fingerprints: Vec<TileFingerprint>,
     size: (u32, u32),
     /// The page as it was when it stopped being kept as pixels, an eighth
     /// its size: what the page list shows of a page off screen.
@@ -325,7 +325,7 @@ impl PageImage {
             .map(|index| Self::tile(painter, index))
             .collect::<Option<Vec<_>>>()?;
         let fingerprints = (0..count)
-            .map(|index| painter.rows_fingerprint(Self::rows(painter, index)))
+            .map(|index| TileFingerprint::new(painter, Self::rows(painter, index)))
             .collect();
         Some(Self {
             tiles,
@@ -351,10 +351,10 @@ impl PageImage {
             return;
         };
         for index in rows.start / TILE_ROWS..rows.end.div_ceil(TILE_ROWS) {
-            let fingerprint = painter.rows_fingerprint(Self::rows(painter, index));
             let Some(known) = self.fingerprints.get_mut(index as usize) else {
                 continue;
             };
+            let fingerprint = known.updated(painter, rows.clone());
             if *known == fingerprint {
                 continue;
             }
