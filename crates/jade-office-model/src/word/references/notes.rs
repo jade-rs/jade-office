@@ -229,14 +229,16 @@ pub trait WordNotes: WordSession {
         if offset == 0 {
             return None;
         }
-        if let Some(mark) = self
-            .note_marks()
-            .into_iter()
-            .find(|mark| mark.after() == (paragraph, offset))
-        {
-            return Some(mark.len);
-        }
         let document = self.word_document();
+        // Mark offsets are local to the paragraph. Only navigation between
+        // notes needs the marks from the rest of the document.
+        let mut rendered = 0;
+        for span in document.reference_marker_spans(paragraph) {
+            rendered += span.rendered_len;
+            if span.model_offset + rendered == offset {
+                return Some(span.rendered_len);
+            }
+        }
         // An inline picture, text box or equation is one object character.
         if jade_docx_editor::commands::inline_objects::inline_object_beside_caret(
             document,
@@ -254,16 +256,21 @@ pub trait WordNotes: WordSession {
             return Some('\u{fffc}'.len_utf8());
         }
         let model = document.rendered_to_model_text_position(TextPosition::new(paragraph, offset));
-        let text: String = document
-            .paragraph(paragraph)?
-            .runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect();
-        text.get(..model.offset.min(text.len()))?
-            .chars()
-            .next_back()
-            .map(char::len_utf8)
+        // The model offset is in bytes. Walk to its run without joining
+        // the paragraph or losing the character just before a run boundary.
+        let mut remaining = model.offset;
+        let mut previous = None;
+        for run in &document.paragraph(paragraph)?.runs {
+            let take = remaining.min(run.text.len());
+            if take > 0 {
+                previous = run.text.get(..take)?.chars().next_back();
+                remaining -= take;
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        previous.map(char::len_utf8)
     }
 
     /// The note a paragraph surface belongs to, when it is one's text.
