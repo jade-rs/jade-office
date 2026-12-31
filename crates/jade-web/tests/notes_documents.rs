@@ -30,6 +30,22 @@ fn marks(document: &EditableDocument, paragraph: usize) -> Vec<(String, usize)> 
 }
 
 #[test]
+fn backspace_reads_the_previous_utf8_character_in_the_caret_paragraph() {
+    use jade_web::word::references::notes::WordNotes;
+    let mut document = common::contract();
+    let p = common::typed(&mut document, "Aあ🦀");
+    for (offset, expected) in [
+        (0, None),
+        (1, Some(1)),
+        (3, None),
+        (4, Some(3)),
+        (8, Some(4)),
+    ] {
+        assert_eq!(document.drawn_char_before((p, offset)), expected);
+    }
+}
+
+#[test]
 fn deleting_a_reference_mark_deletes_its_note() {
     let mut document = common::contract();
     let paragraph = common::typed(&mut document, "one two three ");
@@ -118,6 +134,9 @@ fn the_notes_dialog_numbers_and_converts_notes() {
         .step_note(NoteKind::Footnote, first.after(), true)
         .unwrap();
     assert!(second.at > first.at);
+    assert_eq!(document.drawn_char_before(first.after()), Some(first.len));
+    assert_eq!(document.drawn_char_before(second.after()), Some(second.len));
+    assert_eq!(document.drawn_char_before(second.at), Some(1));
     assert_eq!(
         document.step_note(NoteKind::Footnote, second.at, false),
         Some(first.clone())
