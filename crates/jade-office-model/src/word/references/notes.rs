@@ -230,6 +230,33 @@ pub trait WordNotes: WordSession {
             return None;
         }
         let document = self.word_document();
+        let runs = &document.paragraph(paragraph)?.runs;
+        // A plain body prefix has the same byte offsets on the page and in
+        // the model. Stop at the caret even when a later run has a mark.
+        // With tracking, Backspace can step over struck content to an object.
+        if document.is_body_paragraph_surface(paragraph) && document.revision_session().is_none() {
+            let mut remaining = offset;
+            for run in runs {
+                if run.image.is_some()
+                    || run.text_box.is_some()
+                    || run.math.is_some()
+                    || run.field.is_some()
+                    || !run.footnote_reference_ids.is_empty()
+                    || !run.endnote_reference_ids.is_empty()
+                {
+                    break;
+                }
+                if remaining <= run.text.len() {
+                    return run
+                        .text
+                        .get(..remaining)?
+                        .chars()
+                        .next_back()
+                        .map(char::len_utf8);
+                }
+                remaining -= run.text.len();
+            }
+        }
         // Mark offsets are local to the paragraph. Only navigation between
         // notes needs the marks from the rest of the document.
         let mut rendered = 0;
@@ -260,7 +287,7 @@ pub trait WordNotes: WordSession {
         // the paragraph or losing the character just before a run boundary.
         let mut remaining = model.offset;
         let mut previous = None;
-        for run in &document.paragraph(paragraph)?.runs {
+        for run in runs {
             let take = remaining.min(run.text.len());
             if take > 0 {
                 previous = run.text.get(..take)?.chars().next_back();

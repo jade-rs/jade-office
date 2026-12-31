@@ -43,6 +43,16 @@ fn backspace_reads_the_previous_utf8_character_in_the_caret_paragraph() {
     ] {
         assert_eq!(document.drawn_char_before((p, offset)), expected);
     }
+
+    note(&mut document, NoteKind::Footnote, (p, 4), "middle");
+    let mark = document
+        .note_marks()
+        .into_iter()
+        .find(|m| m.at == (p, 4))
+        .unwrap();
+    assert_eq!(document.drawn_char_before(mark.at), Some(3));
+    assert_eq!(document.drawn_char_before(mark.after()), Some(mark.len));
+    assert_eq!(document.drawn_char_before((p, 8 + mark.len)), Some(4));
 }
 
 #[test]
