@@ -1260,32 +1260,51 @@ impl EditableDocument {
         None
     }
 
-    /// One character along from `position`, across paragraph ends.
-    fn step_character(
+    fn across_paragraph_edge(
         &self,
         (paragraph, offset): (usize, usize),
         forwards: bool,
     ) -> (usize, usize) {
-        let text = self.caret_text(paragraph).unwrap_or_default();
-        if forwards {
-            match text.get(offset..).and_then(|rest| rest.chars().next()) {
-                Some(next) => (paragraph, offset + next.len_utf8()),
-                None if paragraph + 1 < self.paragraph_count() => (paragraph + 1, 0),
-                None => (paragraph, offset),
-            }
+        if forwards && paragraph + 1 < self.paragraph_count() {
+            (paragraph + 1, 0)
+        } else if !forwards && paragraph > 0 {
+            (
+                paragraph - 1,
+                self.word_document.rendered_paragraph_len(paragraph - 1),
+            )
         } else {
-            match text
-                .get(..offset)
-                .and_then(|before| before.chars().next_back())
-            {
-                Some(previous) => (paragraph, offset - previous.len_utf8()),
-                None if paragraph > 0 => (
-                    paragraph - 1,
-                    self.word_document.rendered_paragraph_len(paragraph - 1),
-                ),
-                None => (paragraph, offset),
+            (paragraph, offset)
+        }
+    }
+
+    /// One character along from `position`, across paragraph ends.
+    fn step_character(&self, position: (usize, usize), forwards: bool) -> (usize, usize) {
+        use crate::word::references::notes::WordNotes;
+        let (paragraph, offset) = position;
+        if !forwards {
+            if offset == 0 {
+                return self.across_paragraph_edge(position, false);
+            }
+            // As for Backspace, ordinary text needs only the previous scalar,
+            // even when the paragraph has thousands of characters after it.
+            if let Some(width) = self.plain_body_char_before(position) {
+                return (paragraph, offset - width);
             }
         }
+        let text = self.caret_text(paragraph).unwrap_or_default();
+        let next = if forwards {
+            text.get(offset..)
+                .and_then(|rest| rest.chars().next())
+                .map(|ch| offset + ch.len_utf8())
+        } else {
+            text.get(..offset)
+                .and_then(|before| before.chars().next_back())
+                .map(|ch| offset - ch.len_utf8())
+        };
+        next.map_or_else(
+            || self.across_paragraph_edge(position, forwards),
+            |at| (paragraph, at),
+        )
     }
 
     /// One word along from `position`, as ⌥← and ⌥→ go: past any spaces and
@@ -1293,6 +1312,9 @@ impl EditableDocument {
     /// a whole). At a paragraph's edge, into the next paragraph.
     fn step_word(&self, (paragraph, offset): (usize, usize), forwards: bool) -> (usize, usize) {
         use jade_office_model::text::{word_end_after, word_start_before};
+        if !forwards && offset == 0 {
+            return self.across_paragraph_edge((paragraph, offset), false);
+        }
         let text = self.caret_text(paragraph).unwrap_or_default();
         let offset = offset.min(text.len());
         let at_edge = if forwards {
@@ -1301,7 +1323,7 @@ impl EditableDocument {
             offset == 0
         };
         if at_edge {
-            return self.step_character((paragraph, offset), forwards);
+            return self.across_paragraph_edge((paragraph, offset), forwards);
         }
         if forwards {
             (paragraph, word_end_after(&text, offset))
