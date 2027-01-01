@@ -1281,15 +1281,18 @@ impl EditableDocument {
     fn step_character(&self, position: (usize, usize), forwards: bool) -> (usize, usize) {
         use crate::word::references::notes::WordNotes;
         let (paragraph, offset) = position;
-        if !forwards {
-            if offset == 0 {
-                return self.across_paragraph_edge(position, false);
-            }
-            // As for Backspace, ordinary text needs only the previous scalar,
-            // even when the paragraph has thousands of characters after it.
-            if let Some(width) = self.plain_body_char_before(position) {
-                return (paragraph, offset - width);
-            }
+        if !forwards && offset == 0 {
+            return self.across_paragraph_edge(position, false);
+        }
+        if let Some(width) = self.plain_body_char_width(position, forwards) {
+            return (
+                paragraph,
+                if forwards {
+                    offset + width
+                } else {
+                    offset - width
+                },
+            );
         }
         let text = self.caret_text(paragraph).unwrap_or_default();
         let next = if forwards {
