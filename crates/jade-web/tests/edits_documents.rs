@@ -865,6 +865,25 @@ fn tab_goes_from_cell_to_cell_and_adds_a_row_at_the_end() {
 }
 
 #[test]
+fn character_and_word_steps_keep_utf8_offsets_across_a_split() {
+    let mut document = open("contract.docx");
+    let (paragraph, _) = first_text_paragraph(&document);
+    document.place_caret(paragraph, 0).unwrap();
+    document.insert_text("a字🦀").unwrap();
+    document.insert_paragraph_break().unwrap();
+    for motion in [Motion::Left, Motion::WordLeft] {
+        document.move_caret(motion, false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph, "a字🦀".len())));
+        document.move_caret(Motion::WordRight, false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph + 1, 0)));
+    }
+    for offset in ["a字🦀".len(), "a字".len(), 1, 0] {
+        document.move_caret(Motion::Left, false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph, offset)));
+    }
+}
+
+#[test]
 fn word_and_document_moves_go_where_a_mac_takes_them() {
     let mut document = open("contract.docx");
     let (paragraph, _) = first_text_paragraph(&document);
