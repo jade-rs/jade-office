@@ -818,7 +818,7 @@ impl EditableDocument {
 
     /// The whole of `paragraph` selected, as a triple click selects in Word.
     pub fn select_paragraph(&mut self, paragraph: usize) -> Result<(), String> {
-        let end = self.caret_text(paragraph).map_or(0, |text| text.len());
+        let end = self.word_document.rendered_paragraph_len(paragraph);
         self.select((paragraph, 0), (paragraph, end))
     }
 
@@ -977,7 +977,7 @@ impl EditableDocument {
     /// Everything, from the first paragraph's start to the last one's end.
     pub fn select_all(&mut self) -> Result<(), String> {
         let last = self.paragraph_count().saturating_sub(1);
-        let end = self.caret_text(last).map_or(0, |text| text.len());
+        let end = self.word_document.rendered_paragraph_len(last);
         self.select((0, 0), (last, end))
     }
 
@@ -1050,10 +1050,9 @@ impl EditableDocument {
             Motion::ParagraphStart | Motion::ParagraphEnd => {
                 self.step_paragraph(focus, motion == Motion::ParagraphEnd)
             }
-            Motion::ParagraphTextEnd => (
-                focus.0,
-                self.caret_text(focus.0).map_or(0, |text| text.len()),
-            ),
+            Motion::ParagraphTextEnd => {
+                (focus.0, self.word_document.rendered_paragraph_len(focus.0))
+            }
             Motion::DocumentStart => {
                 let first = (0..self.paragraph_count())
                     .find(|&index| self.is_body_paragraph(index))
@@ -1065,7 +1064,7 @@ impl EditableDocument {
                     .rev()
                     .find(|&index| self.is_body_paragraph(index))
                     .unwrap_or(0);
-                (last, self.caret_text(last).map_or(0, |text| text.len()))
+                (last, self.word_document.rendered_paragraph_len(last))
             }
             Motion::Up | Motion::Down | Motion::LineStart | Motion::LineEnd => {
                 // The line the caret is drawn on, wrap or not.
@@ -1282,7 +1281,7 @@ impl EditableDocument {
                 Some(previous) => (paragraph, offset - previous.len_utf8()),
                 None if paragraph > 0 => (
                     paragraph - 1,
-                    self.caret_text(paragraph - 1).map_or(0, |text| text.len()),
+                    self.word_document.rendered_paragraph_len(paragraph - 1),
                 ),
                 None => (paragraph, offset),
             }
@@ -1323,7 +1322,7 @@ impl EditableDocument {
             return (paragraph, 0);
         }
         let end = if forwards {
-            self.caret_text(paragraph).map_or(0, |text| text.len())
+            self.word_document.rendered_paragraph_len(paragraph)
         } else {
             0
         };
@@ -1488,8 +1487,10 @@ impl EditableDocument {
                 if paragraph == 0 {
                     return Ok(());
                 }
-                let before = self.caret_text(paragraph - 1).unwrap_or_default();
-                (paragraph - 1, before.len())
+                (
+                    paragraph - 1,
+                    self.word_document.rendered_paragraph_len(paragraph - 1),
+                )
             } else {
                 use crate::word::references::notes::WordNotes;
                 let previous = self
@@ -1505,7 +1506,7 @@ impl EditableDocument {
             }
         } else {
             if paragraph + 1 >= self.paragraph_count()
-                && offset >= self.caret_text(paragraph).unwrap_or_default().len()
+                && offset >= self.word_document.rendered_paragraph_len(paragraph)
             {
                 return Ok(());
             }
@@ -2158,7 +2159,7 @@ impl EditableDocument {
         }
         if let Some((paragraph, offset)) = caret {
             let paragraph = paragraph.min(self.paragraph_count().saturating_sub(1));
-            let length = self.caret_text(paragraph).map_or(0, |text| text.len());
+            let length = self.word_document.rendered_paragraph_len(paragraph);
             self.place_caret(paragraph, offset.min(length));
         }
         Ok(())

@@ -120,6 +120,11 @@ fn enter_splits_the_paragraph_and_the_caret_follows() {
         before[split..]
     );
     assert_eq!(document.caret(), Some((paragraph + 1, 0)));
+
+    document.delete(true).unwrap();
+    assert_eq!(document.paragraph_count(), count);
+    assert_eq!(document.paragraph_text(paragraph).unwrap(), before);
+    assert_eq!(document.caret(), Some((paragraph, split)));
 }
 
 /// Shift+Enter breaks the line, not the paragraph: the paragraph count
