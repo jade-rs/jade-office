@@ -1483,7 +1483,6 @@ impl EditableDocument {
             return self.replace_selection("");
         }
         let (paragraph, offset) = self.caret().ok_or("no caret")?;
-        let text = self.caret_text(paragraph).unwrap_or_default();
         let caret = if backwards {
             if offset == 0 {
                 if paragraph == 0 {
@@ -1492,14 +1491,22 @@ impl EditableDocument {
                 let before = self.caret_text(paragraph - 1).unwrap_or_default();
                 (paragraph - 1, before.len())
             } else {
-                let previous = text[..offset.min(text.len())]
-                    .chars()
-                    .next_back()
-                    .map_or(1, char::len_utf8);
+                use crate::word::references::notes::WordNotes;
+                let previous = self
+                    .plain_body_char_before((paragraph, offset))
+                    .unwrap_or_else(|| {
+                        let text = self.caret_text(paragraph).unwrap_or_default();
+                        text[..offset.min(text.len())]
+                            .chars()
+                            .next_back()
+                            .map_or(1, char::len_utf8)
+                    });
                 (paragraph, offset - previous)
             }
         } else {
-            if offset >= text.len() && paragraph + 1 >= self.paragraph_count() {
+            if paragraph + 1 >= self.paragraph_count()
+                && offset >= self.caret_text(paragraph).unwrap_or_default().len()
+            {
                 return Ok(());
             }
             (paragraph, offset)

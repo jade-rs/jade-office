@@ -56,6 +56,25 @@ fn backspace_reads_the_previous_utf8_character_in_the_caret_paragraph() {
 }
 
 #[test]
+fn repeated_backspace_steps_over_plain_text_then_a_note_mark() {
+    let mut document = common::contract();
+    let p = common::typed(&mut document, "Aあ🦀");
+    note(&mut document, NoteKind::Footnote, (p, 1), "middle");
+    let mark = document
+        .note_marks()
+        .into_iter()
+        .find(|m| m.at == (p, 1))
+        .unwrap();
+    let suffix = document.caret_text(p).unwrap()[8 + mark.len..].to_owned();
+    document.place_caret(p, 8 + mark.len);
+    for offset in [4 + mark.len, 1 + mark.len, 1, 0] {
+        document.delete(true).unwrap();
+        assert_eq!(document.caret(), Some((p, offset)));
+        assert_eq!(&document.caret_text(p).unwrap()[offset..], suffix);
+    }
+}
+
+#[test]
 fn deleting_a_reference_mark_deletes_its_note() {
     let mut document = common::contract();
     let paragraph = common::typed(&mut document, "one two three ");

@@ -222,21 +222,15 @@ pub trait WordNotes: WordSession {
         }
     }
 
-    /// How many bytes of the drawn text the character before `at` takes: a
-    /// whole note reference mark, or the text's own character. The pages'
-    /// offsets count the marks; the paragraph's text does not hold them.
-    fn drawn_char_before(&self, (paragraph, offset): Position) -> Option<usize> {
-        if offset == 0 {
-            return None;
-        }
+    /// UTF-8 width immediately before the caret when the body text and
+    /// rendered offsets agree. Otherwise the caller must resolve the
+    /// rendered character or mark according to the shell's deletion rules.
+    fn plain_body_char_before(&self, (paragraph, offset): Position) -> Option<usize> {
         let document = self.word_document();
-        let runs = &document.paragraph(paragraph)?.runs;
-        // A plain body prefix has the same byte offsets on the page and in
-        // the model. Stop at the caret even when a later run has a mark.
         // With tracking, Backspace can step over struck content to an object.
         if document.is_body_paragraph_surface(paragraph) && document.revision_session().is_none() {
             let mut remaining = offset;
-            for run in runs {
+            for run in &document.paragraph(paragraph)?.runs {
                 if run.image.is_some()
                     || run.text_box.is_some()
                     || run.math.is_some()
@@ -257,6 +251,21 @@ pub trait WordNotes: WordSession {
                 remaining -= run.text.len();
             }
         }
+        None
+    }
+
+    /// How many bytes of the drawn text the character before `at` takes: a
+    /// whole note reference mark, or the text's own character. The pages'
+    /// offsets count the marks; the paragraph's text does not hold them.
+    fn drawn_char_before(&self, (paragraph, offset): Position) -> Option<usize> {
+        if offset == 0 {
+            return None;
+        }
+        if let Some(width) = self.plain_body_char_before((paragraph, offset)) {
+            return Some(width);
+        }
+        let document = self.word_document();
+        let runs = &document.paragraph(paragraph)?.runs;
         // Mark offsets are local to the paragraph. Only navigation between
         // notes needs the marks from the rest of the document.
         let mut rendered = 0;
