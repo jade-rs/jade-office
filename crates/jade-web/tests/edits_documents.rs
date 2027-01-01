@@ -1280,3 +1280,20 @@ fn paste_composition_and_history_actions_separate_typing_runs() {
     document.undo().unwrap();
     assert_eq!(document.paragraph_text(paragraph).unwrap(), before);
 }
+
+#[test]
+fn character_motion_steps_over_whole_utf8_scalars_in_both_directions() {
+    let mut document = open("contract.docx");
+    let (paragraph, _) = first_text_paragraph(&document);
+    document.place_caret(paragraph, 0).unwrap();
+    document.insert_text("a日🦀").unwrap();
+    document.place_caret(paragraph, 0).unwrap();
+    for offset in [1, 4, 8] {
+        document.move_caret(Motion::Right, false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph, offset)));
+    }
+    for offset in [4, 1, 0] {
+        document.move_caret(Motion::Left, false).unwrap();
+        assert_eq!(document.caret(), Some((paragraph, offset)));
+    }
+}

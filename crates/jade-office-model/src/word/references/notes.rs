@@ -225,7 +225,17 @@ pub trait WordNotes: WordSession {
     /// UTF-8 width immediately before the caret when the body text and
     /// rendered offsets agree. Otherwise the caller must resolve the
     /// rendered character or mark according to the shell's deletion rules.
-    fn plain_body_char_before(&self, (paragraph, offset): Position) -> Option<usize> {
+    fn plain_body_char_before(&self, position: Position) -> Option<usize> {
+        self.plain_body_char_width(position, false)
+    }
+
+    /// Resolve a scalar in place while all preceding runs have plain byte offsets.
+    /// At a run boundary the right-hand character belongs to the next run.
+    fn plain_body_char_width(
+        &self,
+        (paragraph, offset): Position,
+        forwards: bool,
+    ) -> Option<usize> {
         let document = self.word_document();
         // With tracking, Backspace can step over struck content to an object.
         if document.is_body_paragraph_surface(paragraph) && document.revision_session().is_none() {
@@ -240,7 +250,16 @@ pub trait WordNotes: WordSession {
                 {
                     break;
                 }
-                if remaining <= run.text.len() {
+                if forwards {
+                    if remaining < run.text.len() {
+                        return run
+                            .text
+                            .get(remaining..)?
+                            .chars()
+                            .next()
+                            .map(char::len_utf8);
+                    }
+                } else if remaining <= run.text.len() {
                     return run
                         .text
                         .get(..remaining)?
