@@ -5,6 +5,7 @@
 mod common;
 
 use jade_web::editing::{EditableDocument, WordSession};
+use jade_web::word::references::notes::WordNotes;
 use jade_web::word::{NoteForm, NoteKind, WordReferences};
 
 fn note(document: &mut EditableDocument, kind: NoteKind, at: (usize, usize), text: &str) {
@@ -31,7 +32,6 @@ fn marks(document: &EditableDocument, paragraph: usize) -> Vec<(String, usize)> 
 
 #[test]
 fn backspace_reads_the_previous_utf8_character_in_the_caret_paragraph() {
-    use jade_web::word::references::notes::WordNotes;
     let mut document = common::contract();
     let p = common::typed(&mut document, "Aあ🦀");
     for (offset, expected) in [
@@ -136,7 +136,7 @@ fn deleting_an_endnote_mark_deletes_the_endnote() {
 
 #[test]
 fn the_notes_dialog_numbers_and_converts_notes() {
-    use jade_web::word::references::notes::{NoteConversion, NoteRestart, WordNotes};
+    use jade_web::word::references::notes::{NoteConversion, NoteRestart};
     let mut document = common::contract();
     let paragraph = common::typed(&mut document, "a b c ");
     note(&mut document, NoteKind::Footnote, (paragraph, 1), "one");
