@@ -595,6 +595,13 @@ fn typing_further_down_repaints_the_same_pixels_as_opening_the_result() {
     assert!(page > 0);
     document.take_repainted_pages();
     document.insert_text("x").unwrap();
+    assert_eq!(document.take_repainted_from(), Some(page));
+    assert!(document.take_repainted_pages().contains(&page));
+    document.delete(true).unwrap();
+    assert_eq!(document.take_repainted_from(), Some(page));
+    assert_eq!(document.paragraph_text(paragraph).unwrap(), text);
+    assert!(document.take_repainted_pages().contains(&page));
+    document.insert_text("x").unwrap();
     assert!(document.take_repainted_pages().iter().all(|&at| at >= page));
     for (index, pixels) in before.iter().enumerate().take(page) {
         assert!(
