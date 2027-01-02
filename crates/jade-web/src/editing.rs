@@ -96,6 +96,11 @@ pub enum Motion {
     ParagraphTextEnd,
 }
 
+enum RepaintScope {
+    ParagraphPage,
+    ToEnd,
+}
+
 /// A short run of adjacent character events belongs to one undo action.
 struct TypingRun {
     end: (usize, usize),
@@ -1847,7 +1852,7 @@ impl EditableDocument {
         if replaces_paragraphs {
             // Even if the first cell keeps its height, other selected cells
             // can change the pages after it.
-            self.repaint_through(paragraph, None, usize::MAX)?;
+            self.repaint_through(paragraph, RepaintScope::ToEnd)?;
             let shown_after = self.renderer.first_page_showing_style_ref_of(paragraph);
             self.defer_settle(shown_before.into_iter().chain(shown_after).min());
             return Ok(());
@@ -1875,9 +1880,8 @@ impl EditableDocument {
         };
         let before = geometry(&self.renderer);
         let pages = self.page_count();
-        let page = self.paragraph_page(paragraph) + 1;
         self.renderer.set_band_redraw_enabled(true);
-        let first = self.repaint_through(paragraph, Some(page - 1), page);
+        let first = self.repaint_through(paragraph, RepaintScope::ParagraphPage);
         self.renderer.set_band_redraw_enabled(false);
         first?;
         let held_still = before.1.is_some() && geometry(&self.renderer) == before;
@@ -1893,7 +1897,7 @@ impl EditableDocument {
             } else {
                 paragraph
             };
-            self.repaint_through(from, None, usize::MAX)?;
+            self.repaint_through(from, RepaintScope::ToEnd)?;
         }
         let shown_after = self.renderer.first_page_showing_style_ref_of(paragraph);
         let shown = match (shown_before, shown_after) {
@@ -1911,32 +1915,27 @@ impl EditableDocument {
     /// takes, so the bound is the document's new end, not one page past its
     /// old one (a paste of many lines, or one long line, adds several).
     fn repaint_from(&mut self, paragraph: usize) -> Result<(), String> {
-        self.repaint_through(paragraph, None, usize::MAX)?;
+        self.repaint_through(paragraph, RepaintScope::ToEnd)?;
         self.defer_settle(None);
         Ok(())
     }
 
-    /// The incremental sequence from `paragraph` through page `last_page`
-    /// (1-based); only a pass through every page may change the page count.
-    ///
-    /// With `draw_from` (a 0-based page), the pages before it are laid out
-    /// but not drawn, and keep their pixels. The renderer otherwise repaints
-    /// them whole on every pass, so a keystroke cost more the further down
-    /// the document it was typed; a caller passes it when nothing before
-    /// that page can have changed.
-    fn repaint_through(
-        &mut self,
-        paragraph: usize,
-        draw_from: Option<usize>,
-        last_page: usize,
-    ) -> Result<(), String> {
+    /// A local pass lays out the pages before the edited paragraph without
+    /// drawing them. Only a pass to the end may change the page count.
+    fn repaint_through(&mut self, paragraph: usize, scope: RepaintScope) -> Result<(), String> {
         let document = self
             .word_document
             .document
             .as_ref()
             .ok_or_else(|| "document went missing".to_string())?
             .clone();
+        // Resolving the page temporarily moves the renderer's selection.
+        // Use the same lookup for damage reporting and both paint bounds.
         let first_page = self.paragraph_page(paragraph);
+        let (draw_from, last_page) = match scope {
+            RepaintScope::ParagraphPage => (Some(first_page), first_page + 1),
+            RepaintScope::ToEnd => (None, usize::MAX),
+        };
         self.refresh_field_display();
         self.repainted_from = Some(
             self.repainted_from
